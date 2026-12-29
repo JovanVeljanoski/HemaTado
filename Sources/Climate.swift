@@ -104,6 +104,34 @@ struct Room {
         }
     }
 }
+// Keep each limit latched independently. Missing readings do not re-arm an alert.
+struct RoomAlerts {
+    private var active = [Int: Int64]()
+    private var limits = [Int64]()
+    var count: Int { active.count }
+
+    mutating func check(_ rooms: [Room], flags: Int64, bounds: [Int64], stale: Bool = false) -> [(Room, Int64)]
+    {
+        var retained = flags
+        for i in bounds.indices where limits.indices.contains(i) && limits[i] != bounds[i] {
+            retained &= ~(1 << i)
+        }
+        limits = bounds
+        var next = [Int: Int64]()
+        var events = [(Room, Int64)]()
+        for room in rooms where flags != 0 {
+            let previous = (active[room.id] ?? 0) & retained
+            let values = room.online && !stale ? [tenth(room.air), tenth(room.rh)] : [-9999, -9999]
+            let state = ht_alarms(values, values.count, bounds, bounds.count, flags, previous)
+            if state != 0 { next[room.id] = state }
+            let fresh = state & ~previous
+            if fresh != 0 { events.append((room, fresh)) }
+        }
+        active = next
+        return events
+    }
+}
+
 struct Day {
     static func adjacent(_ day: Date, by step: Int, today: Date = Date(), cal: Calendar = calendar) -> Date? {
         guard let result = cal.date(byAdding: .day, value: step, to: cal.startOfDay(for: day)),

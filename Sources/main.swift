@@ -40,10 +40,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     var rooms = [Room](), index = 0, day = Date(), pending: Double?, busy = false, writing = false
     var deferred: Timer?, poll: Timer?, lastCheck = Date.distantPast
     var lastReport = Date.distantPast
+    private var deferredHistory = false
     var revision = 0
     var room: Room? { rooms.indices.contains(index) ? rooms[index] : nil }
-    var active = [Int: Int64]()
+    private var roomAlerts = RoomAlerts()
+    private var requestingNotifications = false
+    private var lastAttempt = Date.distantPast
+    private var visible: Bool {
+        window.isVisible && !window.isMiniaturized && window.occlusionState.contains(.visible)
+    }
+    private var monitoring: Bool { visible || settings.enabled != 0 }
     var followingToday = true
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if !preview { UNUserNotificationCenter.current().delegate = self }
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
         prefs.register(defaults: ["left": 100])
         if !preview && !prefs.bool(forKey: "numericChartCache") {
@@ -60,6 +70,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         let file = NSMenu()
         file.addItem(withTitle: "Settings…", action: #selector(options), keyEquivalent: ",").target = self
         file.addItem(withTitle: "Refresh", action: #selector(refresh), keyEquivalent: "r").target = self
+        file.addItem(
+            withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         file.addItem(.separator())
         file.addItem(
             withTitle: "Quit HemaTado", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -152,6 +164,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         }
         #if SMOKE
             if preview {
+                window.performClose(nil)
+                precondition(!window.isVisible && !window.isMiniaturized && !visible)
+                _ = roomAlerts.check(rooms, flags: 15, bounds: [220, 250, 350, 450])
+                updateBadge()
+                precondition(NSApp.dockTile.badgeLabel == "2")
+                clearAlerts()
+                precondition(NSApp.dockTile.badgeLabel == nil)
+                print("Dock badge counts affected rooms and clears")
+                precondition(!applicationShouldHandleReopen(NSApp, hasVisibleWindows: false))
+                precondition(window.isVisible && !window.isMiniaturized && room?.id == 1)
+                print("Window closes without minimizing, Dock reopen keeps the room")
                 precondition(chart.toggles.map { $0.state } == [.on, .on, .on, .off])
                 for b in chart.toggles {
                     let before = b.state
@@ -486,12 +509,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         let delays: [Double] = [3, 8, 15, 30, 60, 120]
         guard !preview, !quitting, retryIndex < retryLimit, retryIndex < delays.count,
             prefs.bool(forKey: "paired"), localRetry?.isValid != true,
-            window.occlusionState.contains(.visible) || settings.enabled != 0
+            monitoring
         else { return }
         localRetry = Timer.scheduledTimer(withTimeInterval: delays[retryIndex], repeats: false) {
             [weak self] _ in
             guard let self, !self.quitting, prefs.bool(forKey: "paired"),
-                self.window.occlusionState.contains(.visible) || self.settings.enabled != 0
+                self.monitoring
             else { return }
             self.localRetry = nil
             guard !self.busy, !self.writing, self.pending == nil else {
@@ -526,7 +549,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                     if self.view.welcome { self.welcome(false) }
                     self.bridgeStatus("Local connection verified. Room readings are coming from your bridge.")
                     self.displayRooms(found)
-                    if self.chart.day == nil && self.lastReport == .distantPast { self.history(false) }
+                    if self.visible && self.chart.day == nil && self.lastReport == .distantPast {
+                        self.history(false)
+                    }
                 case .failure(let error):
                     if error is Incomplete { self.retryLimit = 6 }
                     self.bridgeStatus(error.localizedDescription)
@@ -544,12 +569,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         stale = false
         busy = false
         lastCheck = Date()
+        lastAttempt = lastCheck
         alerts()
         show()
         schedule()
     }
     @objc func refresh() { update(true) }
-    @objc func automatic() { update(false) }
+    @objc func automatic() {
+        guard monitoring, !quitting else { return }
+        if busy || writing || pending != nil {
+            schedule(minimum: 5)
+            return
+        }
+        update(false)
+    }
     func update(_ explicit: Bool, readbackOnly: Bool = false) {
         guard !preview, !view.welcome, !busy, !writing, pending == nil else { return }
         cancelRetries()
@@ -558,6 +591,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             schedule()
             return
         }
+        poll?.invalidate()
         busy = true
         show()
         worker.async { [self] in
@@ -566,10 +600,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 onMain {
                     self.displayRooms(result)
                     self.retryBridge()
-                    if !readbackOnly && (explicit || self.window.occlusionState.contains(.visible))
-                        && (self.chart.day == nil || calendar.isDateInToday(self.day))
+                    if !readbackOnly && self.visible
+                        && (self.deferredHistory || self.chart.day == nil || calendar.isDateInToday(self.day))
                     {
-                        if explicit || Date().timeIntervalSince(self.lastReport) > 900 {
+                        if explicit || self.reportDue {
                             self.history(explicit)
                         }
                     }
@@ -577,6 +611,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             } catch {
                 onMain {
                     self.busy = false
+                    self.lastAttempt = Date()
                     self.stale = true
                     self.retryBridge()
                     self.show()
@@ -735,7 +770,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             NSApp.reply(toApplicationShouldTerminate: error == nil)
         }
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    // AppKit closes the window normally. Keep the dashboard and the Dock app alive.
+    private func reveal() {
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        reveal()
+        return false
+    }
     @objc func navigate(_ sender: NSButton) {
         if let d = Day.adjacent(day, by: sender.tag) {
             day = d
@@ -773,9 +817,22 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         chart.message = "Loading…"
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
             guard ticket == revision else { return }
+            guard visible else {
+                deferredHistory = true
+                return
+            }
+            deferredHistory = false
             reports.async {
                 do {
-                    guard DispatchQueue.main.sync(execute: { self.revision == ticket }) else { return }
+                    guard
+                        DispatchQueue.main.sync(execute: {
+                            guard self.revision == ticket else { return false }
+                            self.deferredHistory = !self.visible
+                            return !self.deferredHistory
+                        })
+                    else {
+                        return
+                    }
                     let d = try self.cloud.report(r.id, date, explicit: explicit, outside: outside)
                     onMain {
                         if ticket == self.revision {
@@ -811,9 +868,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         cloudConnect = settings.button(
             "Connect to tado°", nil, boxAt(186, 342, 159, 36), self, #selector(reconnectCloud), .white)
         cloudConnect.isHidden = true
-        settings.settingsChanged = { [weak self] in
-            self?.active = [:]
-            self?.schedule()
+        settings.settingsChanged = { [weak self] enabled in
+            guard let self, !preview else { return }
+            if self.settings.enabled == 0 { self.clearAlerts() }
+            self.schedule()
+            if enabled { self.requestNotifications() }
         }
     }
     @objc func reconnectCloud() {
@@ -833,7 +892,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             prefs.bool(forKey: "paired")
             ? (bridgeMessage.isEmpty ? "Checking saved pairing…" : bridgeMessage)
             : "Pairing uses the HomeKit code printed on your bridge."
-        window.beginSheet(sheet)
+        window.beginSheet(sheet) { [weak self] _ in
+            self?.schedule()
+            self?.alerts()
+        }
         if !preview && prefs.bool(forKey: "paired") {
             settings.pairButton.isEnabled = false
             worker.async { [self] in
@@ -850,11 +912,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             }
         }
     }
-    @objc func done() {
-        window.endSheet(sheet)
-        schedule()
-        alerts()
-    }
+    @objc func done() { window.endSheet(sheet) }
     @objc func enterCode() {
         guard !preview, !writing, !busy else { return }
         cancelRetries()
@@ -1005,9 +1063,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                     self.cloudNeedsLogin = false
                     self.bridgeMessage = ""
                     self.lastReport = .distantPast
+                    self.deferredHistory = false
                     UNUserNotificationCenter.current().removeAllDeliveredNotifications()
                     UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
-                    self.active = [:]
+                    self.clearAlerts()
+                    self.lastAttempt = .distantPast
                     self.settings.reset()
                     self.followingToday = true
                     self.day = Date()
@@ -1026,54 +1086,77 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             }
         }
     }
-    private func pollDelay(visible: Bool) -> TimeInterval {
-        guard visible || settings.enabled != 0 else { return 0 }
-        let budget = Cloud.budget()
-        let interval = ht_interval(
-            room?.aid == nil ? 0 : 1, settings.enabled, visible ? 1 : 0,
-            Int64(budget.left), Int64(max(1, budget.reset)))
-        return interval == 0 ? ceil(budget.reset) + 1 : Double(interval)
-    }
-    func schedule() {
+    // Keep an absolute deadline so focus changes cannot postpone an alert.
+    func schedule(minimum: TimeInterval = 0.1) {
         poll?.invalidate()
-        guard !preview, !view.welcome else { return }
-        let delay = pollDelay(visible: window.occlusionState.contains(.visible))
-        if delay > 0 {
-            poll = Timer.scheduledTimer(
-                timeInterval: Double(delay), target: self, selector: #selector(automatic), userInfo: nil,
-                repeats: false)
-            poll?.tolerance = 10
-        }
+        guard !preview, !view.welcome, !quitting, monitoring else { return }
+        let delay = Cloud.pollDelay(
+            since: lastAttempt, local: room?.aid != nil && !stale,
+            visible: visible, alerts: settings.enabled, budget: Cloud.budget())
+        guard let delay else { return }
+        poll = Timer.scheduledTimer(
+            timeInterval: max(minimum, delay), target: self,
+            selector: #selector(automatic), userInfo: nil, repeats: false)
+        poll?.tolerance = min(10, delay * 0.05)
+    }
+    private var reportDue: Bool {
+        deferredHistory || Date().timeIntervalSince(lastReport) >= 3600
+            || (followingToday && chart.day.map { !calendar.isDateInToday($0.start) } == true)
     }
     func windowDidChangeOcclusionState(_ notification: Notification) {
-        if gear != nil {
-            schedule()
-            if !busy && retryToken == nil { retryBridge() }
+        guard gear != nil else { return }
+        schedule()
+        if !busy && retryToken == nil { retryBridge() }
+        if visible && !preview && !view.welcome && !writing
+            && (deferredHistory || (followingToday && reportDue))
+        {
+            if followingToday { day = Date() }
+            history(false)
         }
     }
     @objc func wake() {
         if followingToday { day = Date() }
-        if settings.enabled != 0 || window.occlusionState.contains(.visible) {
-            if Date().timeIntervalSince(lastCheck) >= pollDelay(visible: true) || prefs.bool(forKey: "paired") {
-                automatic()
+        schedule()
+    }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if gear != nil { schedule() }
+    }
+
+    private func requestNotifications() {
+        guard !requestingNotifications else { return }
+        requestingNotifications = true
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { ok, _ in
+            onMain {
+                self.requestingNotifications = false
+                if !ok && self.settings.enabled != 0 {
+                    self.settings.info.stringValue =
+                        "Allow HemaTado notifications in System Settings for banners and sound."
+                }
+                if self.window.attachedSheet == nil { self.alerts() }
             }
         }
     }
-    func applicationDidBecomeActive(_ notification: Notification) {
-        guard gear != nil, !preview, !rooms.isEmpty else { return }
-        if stale || Date().timeIntervalSince(lastCheck) >= pollDelay(visible: true) { automatic() }
+    private func clearAlerts() {
+        roomAlerts = RoomAlerts()
+        NSApp.dockTile.badgeLabel = nil
     }
-    func alerts() {
+    private func updateBadge() {
+        let badge = roomAlerts.count == 0 ? nil : String(roomAlerts.count)
+        if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge }
+    }
+    private func alerts() {
+        guard !preview else { return }
         let flags = settings.enabled
-        if flags == 0 || preview { return }
-        UNUserNotificationCenter.current().delegate = self
+        if flags == 0 {
+            if roomAlerts.count > 0 { clearAlerts() }
+            return
+        }
+        // Do not latch a crossing before macOS resolves the permission request.
+        guard !requestingNotifications, !view.welcome, !busy else { return }
         let bounds = settings.limits
-        for r in rooms where r.online {
-            let previous = active[r.id] ?? 0
-            let state = ht_alarms([tenth(r.air), tenth(r.rh)], 2, bounds, 4, flags, previous)
-            active[r.id] = state
-            let fresh = state & ~previous
-            if fresh == 0 { continue }
+        let events = roomAlerts.check(rooms, flags: flags, bounds: bounds, stale: stale)
+        updateBadge()
+        for (r, fresh) in events {
             let content = UNMutableNotificationContent()
             content.title = r.name
             content.body = (0...3).filter { fresh & (1 << $0) != 0 }.map { i in
@@ -1084,6 +1167,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             content.sound = .default
             UNUserNotificationCenter.current().add(
                 UNNotificationRequest(identifier: "room-\(r.id)", content: content, trigger: nil))
+        }
+    }
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        onMain {
+            if response.actionIdentifier == UNNotificationDefaultActionIdentifier { self.reveal() }
+            completionHandler()
         }
     }
     func userNotificationCenter(

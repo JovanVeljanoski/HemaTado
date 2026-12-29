@@ -54,6 +54,17 @@ final class Cloud {
         if left <= 12 { defaults.set(now.addingTimeInterval(86400), forKey: "reset") }
         return (left, 86400)
     }
+    static func pollDelay(
+        since last: Date, local: Bool, visible: Bool, alerts: Int64,
+        budget: (left: Int, reset: Double), now: Date = Date()
+    ) -> TimeInterval? {
+        guard visible || alerts != 0 else { return nil }
+        let interval = ht_interval(
+            local ? 1 : 0, alerts, visible ? 1 : 0,
+            Int64(budget.left), Int64(max(1, budget.reset)))
+        if interval == 0 { return ceil(budget.reset) + 1 }
+        return max(0, Double(interval) - max(0, now.timeIntervalSince(last)))
+    }
     static var automaticAllowed: Bool { budget().left > 12 }
     private let rotation = NSLock()
     var home: Int { prefs.integer(forKey: "home") }

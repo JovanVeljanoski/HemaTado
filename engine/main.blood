@@ -17,11 +17,15 @@ pub fn alarms(values: [i64], bounds: [i64], enabled: i64, last: i64) -> i64 {
     for i in 0..4 {
         let v = values[i / 2]
         let margin = if i < 2 { 3i64 } else { 20i64 }
-        let pad = if (last & mask) != 0 { margin } else { 0i64 }
-        let outside = if i % 2 == 0 { v < bounds[i] + pad } else { v > bounds[i] - pad }
-        if (enabled & mask) != 0 && (outside || (v == -9999 && (last & mask) != 0)) && (v != -9999 || (last & mask) != 0) {
-            active |= mask
+        let was_active = (last & mask) != 0
+        let hit = if v == -9999 {
+            was_active
+        } else if i % 2 == 0 {
+            if was_active { v < bounds[i] + margin } else { v <= bounds[i] }
+        } else {
+            if was_active { v > bounds[i] - margin } else { v >= bounds[i] }
         }
+        if (enabled & mask) != 0 && hit { active |= mask }
         mask *= 2
     }
     active
@@ -65,9 +69,9 @@ pub fn plot(samples: [f64], seconds: f64, span: f64, mut out: [f64]) -> i64 {
 @export("ht_interval")
 pub fn interval(local: i64, alerts: i64, visible: i64, remaining: i64, reset: i64) -> i64 {
     if alerts == 0 && visible == 0 { return 0 }
-    if local != 0 { return 60 }
+    if local != 0 { return 300 }
     if remaining <= 12 { return 0 }
-    std.num.max<i64>(900, reset / (remaining - 12) + 1)
+    std.num.max<i64>(1800, reset / (remaining - 12) + 1)
 }
 
 test "half degree changes and limits" {
@@ -84,12 +88,21 @@ test "alerts are opt-in and have hysteresis" {
     assert alarms([181, 640], thresholds, 15, 9) == 9
     assert alarms([184, 620], thresholds, 15, 9) == 0
     assert alarms([-9999, -9999], thresholds, 15, 0) == 0
+    assert alarms([-9999, -9999], thresholds, 15, 9) == 9
+    assert alarms([180, 650], thresholds, 15, 0) == 9
+    assert alarms([250, 350], thresholds, 15, 0) == 6
+    assert alarms([183, 630], thresholds, 15, 9) == 0
+    assert alarms([247, 370], thresholds, 15, 6) == 0
 }
 
 test "no polling while hidden, reserve for changes" {
     assert interval(0, 0, 0, 60, 2000) == 0
     assert interval(0, 1, 1, 12, 300) == 0
-    assert interval(0, 1, 1, 50, 38000) == 1001
+    assert interval(1, 0, 0, 99, 80000) == 0
+    assert interval(1, 0, 1, 10, 80000) == 300
+    assert interval(1, 1, 0, 0, 80000) == 300
+    assert interval(0, 1, 1, 50, 38000) == 1800
+    assert interval(0, 1, 0, 20, 38000) == 4751
 }
 
 // Limit automatic report traffic independently of local sensor refreshes.

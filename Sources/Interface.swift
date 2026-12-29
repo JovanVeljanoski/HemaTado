@@ -1,5 +1,4 @@
 import AppKit
-import UserNotifications
 
 class Surface: NSView {
     override var isFlipped: Bool { true }
@@ -117,11 +116,13 @@ func mark(_ box: NSRect) {
     NSGraphicsContext.restoreGraphicsState()
 }
 final class Settings: Surface {
-    let labels = ["Temperature below", "Temperature above", "Humidity below", "Humidity above"]
+    let labels = [
+        "Temperature at or below", "Temperature at or above", "Humidity at or below", "Humidity at or above",
+    ]
     var checks = [NSButton](), numbers = [NSTextField](), steps = [NSStepper]()
     var bridgeUnavailable = false
     var pairButton: NSButton!, info: NSTextField!, logout: NSButton!
-    var settingsChanged: (() -> Void)?
+    var settingsChanged: ((Bool) -> Void)?
     var enabled: Int64 { Int64(prefs.integer(forKey: "alarms")) }
     var limits: [Int64] {
         guard let numbers = prefs.array(forKey: "limits") as? [NSNumber], numbers.count == 4 else {
@@ -132,7 +133,7 @@ final class Settings: Surface {
     func setup(_ app: App) {
         _ = label("Alerts", boxAt(26, 15, 200, 30), font(22, .bold))
         _ = label(
-            "For all rooms while HemaTado is open and your Mac is awake.", boxAt(26, 50, 454, 24), font(13),
+            "All rooms, even with the window closed. Keep your Mac awake.", boxAt(26, 50, 454, 24), font(13),
             muted)
         for i in 0...3 {
             let y = 87 + 42 * Double(i)
@@ -200,17 +201,8 @@ final class Settings: Surface {
         if !preview {
             prefs.set(steps.map { tenth($0.doubleValue) }, forKey: "limits")
             prefs.set(Int(flags), forKey: "alarms")
-            if flags != 0 && sender is NSButton {
-                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { ok, _ in
-                    if !ok {
-                        DispatchQueue.main.async {
-                            self.info.stringValue = "Allow notifications for HemaTado in System Settings."
-                        }
-                    }
-                }
-            }
         }
         redraw()
-        settingsChanged?()
+        settingsChanged?(sender is NSButton && checks[i].state == .on)
     }
 }

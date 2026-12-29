@@ -20,7 +20,7 @@ Preview mode uses fictional rooms. Add `--render` to capture the app screens und
 
 ## Tests
 
-Run the app smoke test after building. It checks the power switch, heating indicator, pairing states and quitting during a pending adjustment.
+Run the app smoke test after building. It checks closing and reopening from the Dock, badge updates, chart switches, the power switch, heating indicator, pairing states and quitting during a pending adjustment. It uses synthetic data and sends no notifications.
 
 ```sh
 bash Tests/quick-quit.sh

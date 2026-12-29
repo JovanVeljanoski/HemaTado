@@ -31,6 +31,45 @@ do {
             == testCalendar.startOfDay(for: morning))
     precondition(Day.adjacent(morning, by: 1, today: morning, cal: testCalendar) == nil)
     print("Quota order, refill and overnight chart navigation passed")
+    func delay(_ elapsed: Double, local: Bool, visible: Bool = false, alerts: Int64 = 1, left: Int = 100)
+        -> Double?
+    {
+        Cloud.pollDelay(
+            since: now.addingTimeInterval(-elapsed), local: local, visible: visible, alerts: alerts,
+            budget: (left, 86400), now: now)
+    }
+    precondition(delay(0, local: true, alerts: 0) == nil && delay(0, local: false, alerts: 0) == nil)
+    precondition(delay(240, local: true, visible: true, alerts: 0) == 60)
+    precondition(delay(300, local: true, left: 0) == 0)
+    precondition(delay(100, local: false) == 1700)
+    precondition(delay(0, local: false, left: 20) == 10801)
+    precondition(delay(3600, local: false, left: 12) == 86401)
+    print("Idle, local, cloud, elapsed-time and reserve scheduling passed")
+
+    var tracker = RoomAlerts()
+    var low = Room(id: 1, name: "Study", air: 18, rh: 65, target: 20)
+    let high = Room(id: 2, name: "Kitchen", air: 25, rh: 35, target: 19)
+    var limits: [Int64] = [180, 250, 350, 650]
+    func scan(_ flags: Int64 = 15) -> [Int64] {
+        tracker.check([low, high], flags: flags, bounds: limits).map { $0.1 }
+    }
+    precondition(scan(0).isEmpty && tracker.count == 0)
+    precondition(scan() == [9, 6] && tracker.count == 2)
+    precondition(scan().isEmpty)
+    limits[3] = 700
+    precondition(scan().isEmpty && tracker.count == 2)
+    low.air = nil
+    precondition(scan().isEmpty && tracker.count == 2)
+    low.air = 18.1
+    precondition(scan().isEmpty && tracker.count == 2)
+    low.air = 18.3
+    precondition(scan().isEmpty && tracker.count == 1)
+    low.air = 18
+    precondition(scan() == [1])
+    precondition(scan(1).isEmpty && tracker.count == 1)
+    precondition(scan(0).isEmpty && tracker.count == 0)
+    print("Alert boundaries, room count, missing sensors, hysteresis, unrelated settings and clearing passed")
+
     let config = Cloud.session.configuration
     precondition(
         config.urlCache == nil && config.httpCookieStorage == nil && config.urlCredentialStorage == nil)
