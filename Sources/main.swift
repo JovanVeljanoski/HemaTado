@@ -1,0 +1,887 @@
+import AppKit
+import UserNotifications
+
+let worker = DispatchQueue(label: "org.hematado.devices", qos: .userInitiated)
+func onMain(_ body: @escaping () -> Void) { DispatchQueue.main.async(execute: body) }
+
+final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotificationCenterDelegate {
+    let window = NSWindow(
+        contentRect: boxAt(0, 0, 500, 594), styleMask: [.titled, .closable, .miniaturizable],
+        backing: .buffered, defer: false)
+    let view = Dashboard(frame: boxAt(0, 0, 500, 594)), chart = Chart(frame: boxAt(27, 385, 446, 202))
+    let settings = Settings(frame: boxAt(0, 0, 500, 519))
+    lazy var sheet = NSWindow(
+        contentRect: boxAt(0, 0, 500, 519), styleMask: [.titled], backing: .buffered, defer: false)
+    let cloud = Cloud()
+    let reports = DispatchQueue(label: "org.hematado.reports", qos: .utility)
+    var current: NSTextField!, wet: NSTextField!, target: NSTextField!, status: NSTextField!,
+        hint: NSTextField!, dateLabel: NSTextField!, loginStatus: NSTextField!
+    var plus: NSButton!, minus: NSButton!, next: NSButton!, back: NSButton!, gear: NSButton!,
+        refreshButton: NSButton!, login: NSButton!, roomButton: NSButton!, resume: NSButton!
+    let power = NSSwitch()
+    var switchLabel: NSTextField!, activity: NSTextField!
+    var previewTarget = [Int: Double]()
+    var stale = false
+    private var bridgeSession: JSON?
+    private var reconnecting = false
+    private var bridgeMessage = ""
+    private var restoreButton: NSButton!
+    private var cloudConnect: NSButton!
+    private var cloudNeedsLogin = false
+    var readback: Timer?
+    var rooms = [Room](), index = 0, day = Date(), pending: Double?, busy = false, writing = false
+    var deferred: Timer?, poll: Timer?, lastCheck = Date.distantPast
+    var lastReport = Date.distantPast
+    var revision = 0
+    var room: Room? { rooms.indices.contains(index) ? rooms[index] : nil }
+    var active = [Int: Int64]()
+    var followingToday = true
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        prefs.register(defaults: ["left": 100])
+        let menu = NSMenu()
+        let root = NSMenuItem()
+        menu.addItem(root)
+        let file = NSMenu()
+        file.addItem(withTitle: "Settings…", action: #selector(options), keyEquivalent: ",").target = self
+        file.addItem(withTitle: "Refresh", action: #selector(refresh), keyEquivalent: "r").target = self
+        file.addItem(.separator())
+        file.addItem(
+            withTitle: "Quit HemaTado", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        root.submenu = file
+        let edit = NSMenuItem()
+        menu.addItem(edit)
+        let e = NSMenu(title: "Edit")
+        for (name, key, selector) in [
+            ("Copy", "c", "copy:"), ("Paste", "v", "paste:"), ("Select All", "a", "selectAll:"),
+        ] {
+            e.addItem(withTitle: name, action: NSSelectorFromString(selector), keyEquivalent: key)
+        }
+        edit.submenu = e
+        NSApp.mainMenu = menu
+        window.contentView = view
+        window.title = preview ? "HemaTado · Preview" : "HemaTado"
+        window.backgroundColor = paper
+        window.titlebarAppearsTransparent = true
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+        window.center()
+        roomButton = view.button("Rooms", nil, boxAt(23, 9, 260, 42), self, #selector(selectRoom))
+        roomButton.alignment = .left
+        roomButton.font = font(23, .bold)
+        status = view.label("", boxAt(270, 23, 126, 21), font(12, .medium), muted, .right)
+        refreshButton = view.button(
+            "Refresh", "arrow.clockwise", boxAt(401, 15, 34, 32), self, #selector(refresh))
+        gear = view.button("Settings", "gearshape", boxAt(442, 15, 34, 32), self, #selector(options))
+        current = view.label("—", boxAt(22, 108, 258, 84), font(67, .medium), ink)
+        wet = view.label("—", boxAt(312, 126, 168, 60), font(45, .medium), sea)
+        target = view.label("—", boxAt(44, 238, 172, 46), font(32, .semibold))
+        minus = view.button(
+            "Lower by 0.5°C", "minus", boxAt(351, 228, 43, 43), self, #selector(adjust(_:)), paper)
+        plus = view.button("Raise by 0.5°C", "plus", boxAt(406, 228, 43, 43), self, #selector(adjust(_:)), ink)
+        plus.tag = 1
+        minus.tag = -1
+        activity = view.label("", boxAt(195, 88, 84, 21), font(13, .semibold))
+        activity.toolTip =
+            "Green means this room is calling for heat. Idle means heating is enabled but not running."
+        switchLabel = view.label("", boxAt(186, 239, 58, 24), font(15, .medium), ink, .right)
+        power.sizeToFit()
+        power.setFrameOrigin(NSPoint(x: 254, y: 249 - power.frame.height / 2))
+        power.target = self
+        power.action = #selector(togglePower)
+        power.setAccessibilityLabel("Room heating")
+        view.addSubview(power)
+        resume = view.button("Resume schedule", nil, boxAt(329, 293, 144, 31), self, #selector(resumeSchedule))
+        resume.toolTip = "Clear the manual setting and follow this room’s tado° schedule."
+        hint = view.label("", boxAt(27, 300, 303, 22), font(12, .medium), muted)
+        _ = view.label("Daily climate", boxAt(27, 350, 174, 28), font(17, .semibold))
+        back = view.button(
+            "Previous day", "chevron.left", boxAt(271, 342, 34, 34), self, #selector(navigate(_:)))
+        next = view.button("Next day", "chevron.right", boxAt(443, 342, 34, 34), self, #selector(navigate(_:)))
+        back.tag = -1
+        next.tag = 1
+        dateLabel = view.label("", boxAt(303, 351, 142, 24), font(14, .medium), ink, .center)
+        view.addSubview(chart)
+        login = view.button("Connect to tado°", nil, boxAt(135, 300, 230, 46), self, #selector(signIn), ink)
+        restoreButton = view.button(
+            "Enter bridge code…", nil, boxAt(121, 389, 258, 36), self, #selector(enterCode), .white)
+        loginStatus = view.label("", boxAt(26, 433, 448, 56), font(13, .medium), muted, .center)
+        loginStatus.maximumNumberOfLines = 2
+        loginStatus.lineBreakMode = .byWordWrapping
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(wake), name: NSWorkspace.didWakeNotification, object: nil)
+
+        welcome(!preview && cloud.home == 0)
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        if preview {
+            rooms = [
+                Room(id: 1, name: "Living room", air: 21.4, rh: 48, target: 21.5, heating: true),
+                Room(id: 2, name: "Bedroom", air: 18.9, rh: 56, target: 19, heating: false),
+            ]
+            show()
+            history()
+        } else if !view.welcome {
+            refresh()
+        }
+        if preview && CommandLine.arguments.contains("--measure") {
+            print("window ready ms", Int((ProcessInfo.processInfo.systemUptime - launchTime) * 1000))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { NSApp.terminate(nil) }
+        }
+        #if SMOKE
+            if preview {
+                var local = self.rooms
+                local[0].aid = 1
+                self.welcome(true)
+                self.writing = true
+                self.restoreFailed("Access denied", hasKeys: false)
+                precondition(
+                    !self.writing && self.view.welcome && self.loginStatus.stringValue == "Access denied")
+                self.writing = true
+                self.restored(local)
+                precondition(
+                    !self.view.welcome && self.room?.aid == 1 && !self.writing && self.restoreButton.isHidden)
+                self.prepareSettings()
+                self.writing = true
+                self.restoreFailed("Bridge unreachable.", hasKeys: true)
+                precondition(!self.writing && self.settings.info.stringValue == "Bridge unreachable.")
+                self.restored(local)
+                precondition(self.settings.info.stringValue.hasPrefix("Local connection verified"))
+                self.rooms[0].aid = nil
+                self.show()
+                print("Pairing success and failure on welcome and settings passed")
+                precondition(!self.plus.isHidden && self.plus.isEnabled)
+                precondition(self.view.lit && self.power.state == .on)
+                self.power.state = .off
+                self.togglePower()
+                precondition(self.room?.target == nil && !self.view.lit && self.resume.isEnabled)
+                self.plus.performClick(nil)
+                precondition(
+                    self.room?.target == nil && self.nextTarget(self.rooms[0]) == 22 && self.pending == nil)
+                self.resume.performClick(nil)
+                precondition(self.room?.target == 20 && !self.resume.isEnabled)
+                self.rooms[0].target = 21.5
+                self.show()
+                self.power.state = .off
+                self.togglePower()
+                self.power.state = .on
+                self.togglePower()
+                precondition(self.room?.target == 21.5 && self.activity.stringValue == "Idle")
+                print("Heating indicator, off, resume and on passed")
+                self.plus.performClick(nil)
+                self.plus.performClick(nil)
+                precondition(self.pending == 22.5)
+                NSApp.terminate(nil)
+            }
+        #endif
+        if preview && CommandLine.arguments.contains("--render") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                self.capture(self.view, "window")
+                self.power.state = .off
+                self.togglePower()
+                self.capture(self.view, "off")
+                self.power.state = .on
+                self.togglePower()
+                self.capture(self.view, "idle")
+                self.welcome(true)
+                self.capture(self.view, "welcome")
+                self.prepareSettings()
+                self.capture(self.settings, "settings")
+                NSApp.terminate(nil)
+            }
+        }
+    }
+    func capture(_ v: NSView, _ name: String) {
+        let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds)!
+        v.cacheDisplay(in: v.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(
+            to: URL(fileURLWithPath: "build/" + name + ".png"))
+    }
+    func welcome(_ value: Bool) {
+        view.welcome = value
+        for v in view.subviews { v.isHidden = value }
+        login.isHidden = !value
+        loginStatus.isHidden = !value
+        restoreButton.isHidden =
+            !value || (prefs.array(forKey: "rooms") ?? []).isEmpty || preview || PairingStore.current.exists
+        restoreButton.isEnabled = !busy
+        if value {
+            poll?.invalidate()
+            readback?.invalidate()
+        }
+        if !value { show() }
+    }
+    @objc func signIn() {
+        guard !busy, !preview, !writing else { return }
+        login.isEnabled = false
+        restoreButton.isEnabled = false
+        busy = true
+        loginStatus.stringValue = "Opening tado°…"
+        worker.async { [self] in
+            do {
+                try cloud.login { code in self.loginStatus.stringValue = "Approve code \(code) in your browser."
+                }
+                onMain {
+                    self.busy = false
+                    self.login.isEnabled = true
+                    self.restoreButton.isEnabled = true
+                    self.cloudNeedsLogin = false
+                    self.welcome(false)
+                    self.refresh()
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            } catch {
+                onMain {
+                    self.loginStatus.stringValue = error.localizedDescription
+                    self.login.isEnabled = true
+                    self.restoreButton.isEnabled = true
+                    self.busy = false
+                }
+            }
+        }
+    }
+    @objc func selectRoom() {
+        guard !writing, pending == nil else { return }
+        let menu = NSMenu()
+        for (i, r) in rooms.enumerated() {
+            let item = menu.addItem(
+                withTitle: r.name + "     " + temp(r.air) + "   " + humidity(r.rh),
+                action: #selector(choose(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = i
+            item.state = i == index ? .on : .off
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 25, y: 51), in: view)
+    }
+    @objc func choose(_ item: NSMenuItem) {
+        guard rooms.indices.contains(item.tag) else { return }
+        index = item.tag
+        if !preview { prefs.set(rooms[index].id, forKey: "selected") }
+        show()
+        history()
+    }
+    func nextTarget(_ room: Room) -> Double {
+        preview ? previewTarget[room.id] ?? 20 : room.restore
+    }
+    func show() {
+        guard !view.welcome else { return }
+        let r = room
+        let enabled = (r?.online == true && !busy && !writing && !stale)
+        minus.isEnabled = enabled
+        plus.isEnabled = enabled
+        let isOn = r?.target != nil
+        let live = r != nil && !stale
+        if !writing { power.state = isOn ? .on : .off }
+        power.isEnabled = live && enabled && pending == nil
+        power.toolTip =
+            isOn
+            ? "Turn off this room"
+            : "Turn on at " + temp(r.map(nextTarget)) + "C"
+        switchLabel.stringValue = r == nil ? "" : isOn ? "On" : "Off"
+        let demand: Demand = live ? (r?.demand ?? .unknown) : .unknown
+        view.lit = demand == .heating
+        activity.stringValue = r == nil ? "—" : demand.rawValue
+        activity.textColor = view.lit ? color(0x107448) : muted
+        // HAP exposes mode but does not tell us whether a schedule override exists.
+        resume.isEnabled = live && enabled && pending == nil && (r?.aid != nil || r?.manual == true)
+        resume.attributedTitle = NSAttributedString(
+            string: "Resume schedule",
+            attributes: [
+                .font: font(13, .semibold),
+                .foregroundColor: resume.isEnabled ? sea : muted.withAlphaComponent(0.65),
+            ])
+        refreshButton.isEnabled = !busy && !writing && pending == nil
+        roomButton.title = (r?.name ?? "Rooms") + (rooms.count > 1 ? "  ⌄" : "")
+        current.stringValue = temp(r?.air)
+        wet.stringValue = humidity(r?.rh)
+        view.standby = !isOn && r != nil
+        target.stringValue = temp(pending ?? r?.target ?? r.map(nextTarget))
+        target.textColor = view.standby ? muted : ink
+        status.stringValue =
+            busy
+            ? "Updating…"
+            : (preview
+                ? "Preview"
+                : (r == nil ? "" : (r?.aid != nil ? "Local" : "Cloud") + " · " + formatted(lastCheck, "HH:mm")))
+        hint.toolTip = nil
+        hint.stringValue =
+            writing
+            ? "Saving…"
+            : (r?.online == false
+                ? "Room offline"
+                : (r?.aid != nil
+                    ? "Uses the bridge’s manual duration."
+                    : (r?.manual == true ? "Manual control" : "Following schedule")))
+        if r?.target == nil, let r, r.online, !writing {
+            hint.stringValue = "Adjust the target, then switch on."
+        }
+        if r == nil { hint.stringValue = busy ? "Getting your rooms…" : "Refresh to connect." }
+        if r != nil && prefs.integer(forKey: "left") <= 12 && !busy && !writing {
+            hint.stringValue =
+                "Low cloud quota · " + String(prefs.integer(forKey: "left"))
+                + " left. Refresh with ⌘R."
+        }
+        dateLabel.stringValue = calendar.isDateInToday(day) ? "Today" : formatted(day, "d MMM yyyy")
+        next.isEnabled = !calendar.isDateInToday(day) && day < Date()
+        back.isEnabled = r != nil
+    }
+    func link(checking: Bool = false) throws -> Bridge {
+        guard let j = try bridgeSession ?? PairingStore.current.load(), let name = j["service"] as? String
+        else {
+            throw Problem("Pair the bridge first.")
+        }
+        bridgeSession = j
+        let b = try Bridge(name, connectTimeout: checking ? 5 : 1.5)
+        do { try b.verify(j) } catch {
+            throw Problem("The bridge could not verify this pairing. Check your home network.")
+        }
+        return b
+    }
+    func localRooms(checking: Bool = false) throws -> [Room] {
+        guard let zones = prefs.array(forKey: "rooms") as? [JSON], !zones.isEmpty else {
+            throw Problem("Sign in to tado° once to load your rooms.")
+        }
+        let b = try link(checking: checking)
+        let list: [JSON]
+        do { list = try b.snapshot() } catch {
+            throw Problem("Connected, but the bridge did not return room data. Retry on home Wi-Fi.")
+        }
+        let local = Bridge.match(list, Room.decode(zones, [:]))
+        guard local.count == zones.count else {
+            throw Problem(
+                "Bridge answered. Matched " + String(local.count) + " of " + String(zones.count)
+                    + " rooms. Check room names and devices.")
+        }
+        guard local.contains(where: { $0.online }) else {
+            throw Problem("Bridge answered, but all rooms are offline.")
+        }
+        return local
+    }
+    func bridgeStatus(_ message: String) {
+        bridgeMessage = message
+        if let info = settings.info { info.stringValue = message }
+        if view.welcome { loginStatus.stringValue = message }
+    }
+    func fetch() throws -> [Room] {
+        if prefs.bool(forKey: "paired") {
+            do {
+                let found = try localRooms()
+                onMain {
+                    self.bridgeStatus("Local connection verified. Room readings are coming from your bridge.")
+                }
+                return found
+            } catch {
+                let reason = error.localizedDescription
+                onMain { self.bridgeStatus(reason) }
+            }
+        }
+        return try cloud.rooms()
+    }
+    private func displayRooms(_ result: [Room]) {
+        let chosen = room?.id ?? prefs.integer(forKey: "selected")
+        index = result.firstIndex(where: { $0.id == chosen }) ?? 0
+        rooms = result
+        stale = false
+        busy = false
+        lastCheck = Date()
+        alerts()
+        show()
+        schedule()
+    }
+    @objc func refresh() { update(true) }
+    @objc func automatic() { update(false) }
+    func update(_ explicit: Bool, readbackOnly: Bool = false) {
+        guard !preview, !view.welcome, !busy, !writing, pending == nil else { return }
+        if followingToday { day = Date() }
+        if !explicit && prefs.integer(forKey: "left") <= 12 && !prefs.bool(forKey: "paired")
+            && ((prefs.object(forKey: "reset") as? Date)?.timeIntervalSinceNow ?? 1) > 0
+        {
+            return
+        }
+        busy = true
+        show()
+        worker.async { [self] in
+            do {
+                let result = try fetch()
+                onMain {
+                    self.displayRooms(result)
+                    if !readbackOnly && (explicit || self.window.occlusionState.contains(.visible))
+                        && (self.chart.day == nil || calendar.isDateInToday(self.day))
+                    {
+                        if explicit || Date().timeIntervalSince(self.lastReport) > 900 {
+                            self.history(explicit)
+                        }
+                    }
+                }
+            } catch {
+                onMain {
+                    self.busy = false
+                    self.stale = true
+                    self.show()
+                    self.hint.stringValue = error.localizedDescription
+                    self.hint.toolTip = error.localizedDescription
+                    self.schedule()
+                    if error.localizedDescription.hasPrefix("Sign in") {
+                        self.welcome(true)
+                        self.cloudNeedsLogin = true
+                        self.loginStatus.stringValue =
+                            !self.restoreButton.isHidden
+                            ? "Use the code on an unpaired bridge or reconnect to tado°."
+                            : "Reconnect in your browser to restore room readings."
+                    }
+                }
+            }
+        }
+    }
+    @objc func adjust(_ sender: NSButton) {
+        guard let r = room, r.online, !writing, !busy else { return }
+        let value = ht_adjust(
+            tenth(pending ?? r.target ?? nextTarget(r)), tenth(r.air), Int64(sender.tag), tenth(r.minT),
+            tenth(r.maxT))
+        guard value >= 50 && value <= 250 else { return }
+        if r.target == nil {
+            if preview {
+                previewTarget[r.id] = Double(value) / 10
+            } else {
+                prefs.set(Double(value) / 10, forKey: r.restoreKey)
+            }
+            show()
+            return
+        }
+        pending = Double(value) / 10
+        deferred?.invalidate()
+        deferred = Timer.scheduledTimer(withTimeInterval: 0.48, repeats: false) { [weak self] _ in
+            self?.commit()
+        }
+        show()
+    }
+    @objc func togglePower() {
+        guard let r = room, power.isEnabled else {
+            show()
+            return
+        }
+        let restore = nextTarget(r)
+        perform(power.state == .on ? .on(restore) : .off)
+    }
+    @objc func resumeSchedule() {
+        guard resume.isEnabled else { return }
+        perform(.resume)
+    }
+    func commit() {
+        guard let value = pending else {
+            finishQuit()
+            return
+        }
+        pending = nil
+        perform(.temperature(value))
+    }
+    func perform(_ command: Control) {
+        guard let r = room, !writing, !busy, !stale else {
+            show()
+            finishQuit()
+            return
+        }
+        deferred?.invalidate()
+        let route = ht_route(
+            r.aid == nil ? 0 : 1, r.online ? 1 : 0, tenth(r.target), command.requested, tenth(r.minT),
+            tenth(r.maxT))
+        if route == 0 {
+            show()
+            finishQuit()
+            return
+        }
+        if preview {
+            if case .off = command { previewTarget[r.id] = r.target }
+            if case .resume = command {
+                rooms[index].target = 20
+                rooms[index].manual = false
+            } else {
+                rooms[index].target = command.target
+                rooms[index].manual = true
+            }
+            rooms[index].heating = false
+            show()
+            #if SMOKE
+                if quitting {
+                    precondition(command.target == 22.5)
+                    print("Quick quit committed final value", command.target!)
+                }
+            #endif
+            finishQuit()
+            return
+        }
+        readback?.invalidate()
+        writing = true
+        show()
+        worker.async { [self] in
+            do {
+                if route == 1 { try link().set(r, command) } else { try cloud.change(r, command) }
+                onMain {
+                    self.writing = false
+                    if case .off = command, let old = r.target { prefs.set(old, forKey: r.restoreKey) }
+                    if case .resume = command {
+                        self.rooms[self.index].manual = false
+                    } else {
+                        self.rooms[self.index].target = command.target
+                        self.rooms[self.index].manual = true
+                    }
+                    // A successful write acknowledges the target, not actual heat demand.
+                    self.rooms[self.index].heating = nil
+                    self.show()
+                    if !self.quitting {
+                        self.readback = Timer.scheduledTimer(
+                            withTimeInterval: route == 1 ? 1.2 : 1.8, repeats: false
+                        ) { [weak self] _ in
+                            self?.update(true, readbackOnly: true)
+                        }
+                    }
+                    self.finishQuit()
+                }
+            } catch {
+                onMain {
+                    self.writing = false
+                    self.stale = true
+                    self.show()
+                    self.hint.stringValue = "Change unconfirmed. Refresh to check."
+                    self.hint.toolTip = error.localizedDescription
+                    self.finishQuit(error.localizedDescription)
+                }
+            }
+        }
+    }
+    var quitting = false
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if preview && pending == nil { return .terminateNow }
+        if writing || pending != nil {
+            quitting = true
+            if !writing {
+                deferred?.invalidate()
+                DispatchQueue.main.async { self.commit() }
+            }
+            return .terminateLater
+        }
+        return .terminateNow
+    }
+    func finishQuit(_ error: String? = nil) {
+        if quitting {
+            quitting = false
+            if error != nil { window.makeKeyAndOrderFront(nil) }
+            NSApp.reply(toApplicationShouldTerminate: error == nil)
+        }
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    @objc func navigate(_ sender: NSButton) {
+        if let d = calendar.date(byAdding: .day, value: sender.tag, to: day), d <= Date() {
+            day = d
+            followingToday = calendar.isDateInToday(d)
+            show()
+            history()
+        }
+    }
+    func history(_ explicit: Bool = true) {
+        guard let r = room else { return }
+        revision += 1
+        let ticket = revision
+        let date = day
+        if preview {
+            var sample = Day(day)
+            for i in 0...93 {
+                let x = Double(i)
+                sample.air += [x * 900, 20.2 - 0.8 * sin(x / 8) + 0.15 * cos(x / 3) + x / 105]
+                sample.rh += [x * 900, 49.5 + 3 * cos(x / 9) + 0.9 * sin(x / 3)]
+            }
+            sample.heat = [(20300, 25200, 0.66), (27300, 35100, 1), (66800, 72100, 0.66)]
+            chart.day = sample
+            return
+        }
+        if chart.day?.start != calendar.startOfDay(for: day) || chart.identifier?.rawValue != String(r.id) {
+            chart.day = nil
+        }
+        chart.identifier = NSUserInterfaceItemIdentifier(String(r.id))
+        chart.message = "Loading…"
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
+            guard ticket == revision else { return }
+            reports.async {
+                do {
+                    guard DispatchQueue.main.sync(execute: { self.revision == ticket }) else { return }
+                    let d = try self.cloud.report(r.id, date, explicit: explicit)
+                    onMain {
+                        if ticket == self.revision {
+                            self.chart.message = "No readings for this day."
+                            self.chart.day = d
+                            self.lastReport = Date()
+                            if d.cached { self.dateLabel.stringValue += " · cached" }
+                        }
+                    }
+                } catch {
+                    onMain {
+                        if ticket == self.revision {
+                            self.lastReport = Date()
+                            if error.localizedDescription.hasPrefix("Sign in") {
+                                self.cloudNeedsLogin = true
+                                self.chart.message = "For daily history, connect to tado° in Settings."
+                            } else {
+                                self.chart.message = error.localizedDescription
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    func prepareSettings() {
+        guard settings.checks.isEmpty else { return }
+        sheet.contentView = settings
+        sheet.title = "Settings"
+        sheet.isReleasedWhenClosed = false
+        settings.setup(self)
+        cloudConnect = settings.button(
+            "Connect to tado°", nil, boxAt(186, 342, 159, 36), self, #selector(reconnectCloud), .white)
+        cloudConnect.isHidden = true
+        settings.settingsChanged = { [weak self] in
+            self?.active = [:]
+            self?.schedule()
+        }
+    }
+    @objc func reconnectCloud() {
+        guard !busy, !writing else { return }
+        window.endSheet(sheet)
+        welcome(true)
+        signIn()
+    }
+    @objc func options() {
+        guard !view.welcome, window.attachedSheet == nil, !writing, pending == nil else { return }
+        prepareSettings()
+        reconnecting = prefs.bool(forKey: "paired") && !PairingStore.current.exists
+        settings.bridgeUnavailable = reconnecting
+        settings.redraw()
+        cloudConnect.isHidden = !cloudNeedsLogin || preview
+        settings.info.stringValue =
+            prefs.bool(forKey: "paired")
+            ? (bridgeMessage.isEmpty ? "Checking saved pairing…" : bridgeMessage)
+            : "Pairing uses the HomeKit code printed on your bridge."
+        window.beginSheet(sheet)
+        if !preview && prefs.bool(forKey: "paired") {
+            settings.pairButton.isEnabled = false
+            worker.async { [self] in
+                let available = bridgeSession != nil || (try? PairingStore.current.load()) != nil
+                onMain {
+                    self.reconnecting = !available
+                    self.settings.bridgeUnavailable = !available
+                    self.settings.redraw()
+                    if !available {
+                        self.settings.info.stringValue =
+                            "Use the sticker code. If the bridge is still paired, unpair it in the original app first."
+                    }
+                }
+            }
+        }
+    }
+    @objc func done() {
+        window.endSheet(sheet)
+        schedule()
+        alerts()
+    }
+    @objc func enterCode() {
+        guard !preview, !writing, !busy else { return }
+        let alert = NSAlert()
+        alert.messageText = "Enter bridge code"
+        alert.informativeText =
+            "Use the 8-digit HomeKit code printed on your tado° Internet Bridge. If it’s already paired, unpair it in the original app first."
+        let field = NSSecureTextField(frame: boxAt(0, 0, 220, 25))
+        field.placeholderString = "XXX-XX-XXX"
+        alert.accessoryView = field
+        alert.window.initialFirstResponder = field
+        alert.addButton(withTitle: "Pair")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let pin = Bridge.setupCode(field.stringValue)
+        field.stringValue = ""
+        guard let pin else {
+            bridgeStatus("Enter all eight digits of the bridge code.")
+            return
+        }
+        writing = true
+        settings.pairButton?.isEnabled = false
+        settings.logout?.isEnabled = false
+        restoreButton.isEnabled = false
+        login.isEnabled = false
+        bridgeStatus("Looking for your bridge…")
+        worker.async { [self] in
+            do {
+                let name = try Bridge.locate()
+                let save = try PairingStore.current.prepare()
+                onMain { self.bridgeStatus("Pairing with your bridge…") }
+                let keys = try Bridge(name).pair(pin, name)
+                do { try save(keys) } catch {
+                    // Undo only the pairing just made if persistence failed.
+                    let rollback = try Bridge(name)
+                    try rollback.verify(keys)
+                    try rollback.remove(keys)
+                    throw error
+                }
+                bridgeSession = keys
+                prefs.set(true, forKey: "paired")
+                onMain { self.bridgeStatus("Paired. Reading rooms…") }
+                let found = try localRooms(checking: true)
+                onMain { self.restored(found) }
+            } catch {
+                let hasKeys = bridgeSession != nil
+                onMain { self.restoreFailed(error.localizedDescription, hasKeys: hasKeys) }
+            }
+        }
+    }
+    private func restored(_ found: [Room]) {
+        completeRestore(available: true)
+        if view.welcome { welcome(false) }
+        displayRooms(found)
+        bridgeStatus("Local connection verified. Your bridge returned live room readings.")
+        history()
+        finishQuit()
+    }
+    private func restoreFailed(_ reason: String, hasKeys: Bool) {
+        completeRestore(available: hasKeys)
+        bridgeStatus(reason)
+        schedule()
+        finishQuit(reason)
+    }
+    private func completeRestore(available: Bool) {
+        writing = false
+        reconnecting = !available
+        settings.bridgeUnavailable = !available
+        login.isEnabled = true
+        restoreButton.isEnabled = true
+        if !settings.checks.isEmpty { settings.redraw() }
+    }
+    @objc func pair() {
+        guard !preview, !writing, !busy else { return }
+        guard prefs.bool(forKey: "paired"), !reconnecting else {
+            enterCode()
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Unpair the local bridge?"
+        alert.informativeText = "Local control will stop. You can still use the cloud."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Unpair")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        bridgeStatus("Contacting the bridge…")
+        settings.pairButton.isEnabled = false
+        writing = true
+        worker.async { [self] in
+            do {
+                guard let info = try bridgeSession ?? PairingStore.current.load() else {
+                    throw Problem("Missing pairing record.")
+                }
+                try link().remove(info)
+                bridgeSession = nil
+                prefs.set(false, forKey: "paired")
+                try PairingStore.current.remove()
+                onMain {
+                    self.completeRestore(available: false)
+                    self.bridgeStatus("Bridge unpaired.")
+                    self.refresh()
+                    self.finishQuit()
+                }
+            } catch {
+                let hasKeys = bridgeSession != nil
+                onMain { self.restoreFailed(error.localizedDescription, hasKeys: hasKeys) }
+            }
+        }
+    }
+    @objc func signOut() {
+        guard !preview, !busy, !writing, !prefs.bool(forKey: "paired") else {
+            settings.info.stringValue = "Finish updating first."
+            return
+        }
+        poll?.invalidate()
+        revision += 1
+        busy = true
+        show()
+        window.endSheet(sheet)
+        worker.async {
+            do {
+                self.reports.sync {}
+                try Vault.save("cloud", nil)
+                let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("org.hematado.mac/Reports")
+                if FileManager.default.fileExists(atPath: dir.path) {
+                    try FileManager.default.removeItem(at: dir)
+                }
+                prefs.removePersistentDomain(forName: "org.hematado.mac")
+                onMain {
+                    self.busy = false
+                    self.rooms = []
+                    self.active = [:]
+                    self.settings.reset()
+                    self.followingToday = true
+                    self.day = Date()
+                    self.chart.day = nil
+                    self.loginStatus.stringValue = ""
+                    self.welcome(true)
+                }
+            } catch {
+                onMain {
+                    self.busy = false
+                    self.hint.stringValue = error.localizedDescription
+                }
+            }
+        }
+    }
+    func schedule() {
+        poll?.invalidate()
+        guard !preview, !view.welcome else { return }
+        let reset = (prefs.object(forKey: "reset") as? Date)?.timeIntervalSinceNow ?? 86400
+        let left = reset < 0 ? 100 : prefs.integer(forKey: "left")
+        let delay = ht_interval(
+            room?.aid == nil ? 0 : 1, settings.enabled, window.occlusionState.contains(.visible) ? 1 : 0,
+            Int64(left), Int64(max(1, reset)))
+        if delay > 0 {
+            poll = Timer.scheduledTimer(
+                timeInterval: Double(delay), target: self, selector: #selector(automatic), userInfo: nil,
+                repeats: false)
+            poll?.tolerance = 10
+        }
+    }
+    func windowDidChangeOcclusionState(_ notification: Notification) { if gear != nil { schedule() } }
+    @objc func wake() {
+        if followingToday { day = Date() }
+        if settings.enabled != 0 || window.isVisible { automatic() }
+    }
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if gear != nil && Date().timeIntervalSince(lastCheck) > 300 && !rooms.isEmpty { automatic() }
+    }
+    func alerts() {
+        let flags = settings.enabled
+        if flags == 0 || preview { return }
+        UNUserNotificationCenter.current().delegate = self
+        let bounds = settings.limits
+        for r in rooms where r.online {
+            let previous = active[r.id] ?? 0
+            let state = ht_alarms([tenth(r.air), tenth(r.rh)], 2, bounds, 4, flags, previous)
+            active[r.id] = state
+            let fresh = state & ~previous
+            if fresh == 0 { continue }
+            let content = UNMutableNotificationContent()
+            content.title = r.name
+            content.body = (0...3).filter { fresh & (1 << $0) != 0 }.map { i in
+                let v = Double(bounds[i]) / 10
+                return settings.labels[i] + " " + (i < 2 ? temp(v) + "C" : humidity(v)) + " · "
+                    + (i < 2 ? temp(r.air) : humidity(r.rh))
+            }.joined(separator: "\n")
+            content.sound = .default
+            UNUserNotificationCenter.current().add(
+                UNNotificationRequest(identifier: "room-\(r.id)", content: content, trigger: nil))
+        }
+    }
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) { completionHandler([.banner, .sound]) }
+}
+let launchTime = ProcessInfo.processInfo.systemUptime
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+app.appearance = NSAppearance(named: .aqua)
+let delegate = App()
+app.delegate = delegate
+app.run()

@@ -1,0 +1,148 @@
+namespace engine
+
+// All control and alarm values are integer tenths. -9999 means missing.
+@export("ht_adjust")
+pub fn adjust(target: i64, current: i64, direction: i64, low: i64, high: i64) -> i64 {
+    let base = if target == -9999 { current } else { target }
+    let next = if direction > 0 { (base / 5 + 1) * 5 } else { ((base + 4) / 5 - 1) * 5 }
+    std.num.clamp<i64>(next, low, high)
+}
+
+// The low and high alarm bits re-arm only after returning inside the band.
+@export("ht_alarms")
+pub fn alarms(values: [i64], bounds: [i64], enabled: i64, last: i64) -> i64 {
+    if values.len() != 2 || bounds.len() != 4 { return 0 }
+    let active = 0i64
+    let mask = 1i64
+    for i in 0..4 {
+        let v = values[i / 2]
+        let margin = if i < 2 { 3i64 } else { 20i64 }
+        let pad = if (last & mask) != 0 { margin } else { 0i64 }
+        let outside = if i % 2 == 0 { v < bounds[i] + pad } else { v > bounds[i] - pad }
+        if (enabled & mask) != 0 && (outside || (v == -9999 && (last & mask) != 0)) && (v != -9999 || (last & mask) != 0) {
+            active |= mask
+        }
+        mask *= 2
+    }
+    active
+}
+
+// A day is the actual local interval between midnights (23, 24 or 25 hours).
+// Plot points are interleaved time, value pairs. Clip data to today's bounds,
+// compute a stable axis from the observations and avoid joining offline gaps.
+@export("ht_plot")
+pub fn plot(samples: [f64], seconds: f64, span: f64, mut out: [f64]) -> i64 {
+    if seconds <= 0.0 || samples.len() % 2 != 0 || out.len() < samples.len() / 2 * 3 + 2 { return 0 }
+    let n = 0u64
+    let low = 10000.0
+    let high = -10000.0
+    let prev = -10000.0
+    for i in 0..samples.len() / 2 {
+        let t = samples[i * 2]
+        let v = samples[i * 2 + 1]
+        if t < 0.0 || t > seconds || t < prev || v < -80.0 || v > 120.0 { continue }
+        low = std.num.min<f64>(low, v)
+        high = std.num.max<f64>(high, v)
+        out[2 + 3 * n] = t / seconds
+        out[3 + 3 * n] = v
+        out[4 + 3 * n] = if t - prev > 1800.0 { 1.0 } else { 0.0 }
+        prev = t
+        n += 1
+    }
+    if n == 0 { return 0 }
+    let mid = (low + high) / 2.0
+    let half = std.num.max<f64>(span / 2.0, (high - low) * 0.6)
+    out[0] = mid - half
+    out[1] = mid + half
+    for i in 0..n {
+        let j = 3 + 3 * i
+        out[j] = (out[j] - out[0]) / (2.0 * half)
+    }
+    n.to_i64()
+}
+
+// Don't burn the reserve needed for manual changes on passive checks.
+@export("ht_interval")
+pub fn interval(local: i64, alerts: i64, visible: i64, remaining: i64, reset: i64) -> i64 {
+    if alerts == 0 && visible == 0 { return 0 }
+    if local != 0 { return 60 }
+    if remaining <= 12 { return 0 }
+    std.num.max<i64>(900, reset / (remaining - 12) + 1)
+}
+
+test "half degree changes and limits" {
+    assert adjust(214, 200, 1, 50, 250) == 215
+    assert adjust(215, 200, -1, 50, 250) == 210
+    assert adjust(250, 200, 1, 50, 250) == 250
+    assert adjust(-9999, 203, -1, 50, 250) == 200
+}
+
+test "alerts are opt-in and have hysteresis" {
+    let thresholds = [180i64, 250i64, 350i64, 650i64]
+    assert alarms([160, 660], thresholds, 0, 0) == 0
+    assert alarms([160, 660], thresholds, 15, 0) == 9
+    assert alarms([181, 640], thresholds, 15, 9) == 9
+    assert alarms([184, 620], thresholds, 15, 9) == 0
+    assert alarms([-9999, -9999], thresholds, 15, 0) == 0
+}
+
+test "no polling while hidden, reserve for changes" {
+    assert interval(0, 0, 0, 60, 2000) == 0
+    assert interval(0, 1, 1, 12, 300) == 0
+    assert interval(0, 1, 1, 50, 38000) == 1001
+}
+
+// Limit automatic report traffic independently of local sensor refreshes.
+// Historic days fetched after midnight are immutable. Never cache today's
+// incomplete data as a complete day, even across a daylight-saving boundary.
+@export("ht_report")
+pub fn report(now: i64, end: i64, saved: i64, remaining: i64, explicit: i64) -> i64 {
+    if saved > 0 && (saved >= end || (saved <= now && now - saved < 900)) { return 0 }
+    if remaining <= 12 && explicit == 0 { return 0 }
+    1
+}
+
+// Route commands from one snapshot. Never retry a write on the second
+// transport after a timeout: an ambiguous response could mean it succeeded.
+@export("ht_route")
+pub fn route(local: i64, online: i64, target: i64, wanted: i64, minimum: i64, maximum: i64) -> i64 {
+    if online == 0 { return 0 }
+    // -9999 clears an override. Zero turns off heating, a distinct command.
+    if wanted == -9999 { return 3 }
+    if wanted == 0 && target == -9999 { return 0 }
+    if wanted == 0 { return if local == 1 { 1 } else { 2 } }
+    if wanted < minimum || wanted > maximum || wanted == target { return 0 }
+    if local == 1 { return 1 }
+    2
+}
+
+test "report caching and manual request reserve" {
+    assert report(5000, 9000, 4500, 20, 0) == 0
+    assert report(5000, 9000, 3000, 20, 0) == 1
+    assert report(5000, 9000, 0, 10, 0) == 0
+    assert report(5000, 9000, 0, 10, 1) == 1
+    assert report(8000, 5000, 5500, 20, 1) == 0
+}
+
+test "routing rejects unsafe and duplicate writes" {
+    assert route(1, 0, 200, 210, 50, 250) == 0
+    assert route(1, 1, 200, 200, 50, 250) == 0
+    assert route(1, 1, 200, 260, 50, 250) == 0
+    assert route(1, 1, 200, 205, 50, 250) == 1
+    assert route(0, 1, 200, 205, 50, 250) == 2
+    assert route(1, 1, -9999, 205, 50, 250) == 1
+    assert route(1, 1, 200, 0, 50, 250) == 1
+    assert route(0, 1, 200, 0, 50, 250) == 2
+    assert route(1, 1, -9999, 0, 50, 250) == 0
+    assert route(1, 1, 200, -9999, 50, 250) == 3
+}
+
+test "chart skips out-of-day reports and marks gaps" {
+    let output = [0.0f64; 14]
+    let n = plot([-1.0, 21.0, 0.0, 20.0, 4000.0, 21.0, 90001.0, 25.0], 90000.0, 2.0, mut output)
+    assert n == 2
+    assert output[0] == 19.5
+    assert output[1] == 21.5
+    assert output[4] == 1.0
+    assert output[7] == 1.0
+}

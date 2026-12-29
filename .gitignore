@@ -1,0 +1,11 @@
+.tools/
+build/
+*.app/
+*.zip
+.DS_Store
+.venv/
+__pycache__/
+Previous/
+*.enc
+.env
+.env.*

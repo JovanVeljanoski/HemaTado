@@ -1,0 +1,19 @@
+HemaTado 0.2.3
+Independent Mac app for tado° V3 and V3+ heating rooms.
+
+Requirements
+Apple silicon Mac, macOS 15 or newer, and your own tado° account. The app uses the first home on the account and displays Celsius. tado° X and Intel Macs are unsupported. This preview is locally signed and has not been notarized by Apple. macOS may block it on another Mac.
+
+Setup
+Unzip the folder and open HemaTado.app. Choose Connect to tado° and approve the matching code in your browser. Keep your login and pairing code private.
+
+After an update, use Connect to tado° if asked. This creates a fresh session in your browser. The app does not open a Mac password dialog on launch. If you paired with an older release, unpair the bridge in the original app while at home and quit it first. Open this version and choose Enter bridge code on the welcome screen or Pair bridge / Enter code in Settings. Enter the eight digits from the sticker. A paired bridge will not accept a new setup code. The app saves the new pairing in an encrypted file on this Mac and never stores the sticker code. You can also stay on Cloud. Daily history and Resume schedule need a cloud connection.
+
+Cloud access works at home and away. For optional local control, open Settings and choose Pair bridge while on your home Wi-Fi. Enter the HomeKit code printed on the bridge. Pair only an unpaired bridge you own. Leave an existing Apple Home or other controller pairing intact. Unpair in Settings before removing HemaTado.
+
+Using the app
+Choose a room by clicking its name. A green light means that room is requesting heat. Idle means heating is enabled but the room is not calling for heat. Off disables room heating. A gray light with Unknown or Offline means a current reading is unavailable. The light reflects the latest reading and is not a boiler sensor.
+
+The room switch remembers the target when you turn heating off in HemaTado. While off, + and − adjust the next target without starting the heat. It defaults to 20°C if there's no saved target. Local changes follow your bridge’s manual duration. Cloud switch changes stay in force until canceled. Cloud temperature adjustments last until the next schedule block. Resume schedule uses the cloud to remove the override.
+
+Use ⌘R to refresh. Alerts are disabled by default and run only while the app is open and the Mac is awake. Closing the window or pressing ⌘Q quits. This is not a safety monitor.

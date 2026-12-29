@@ -1,0 +1,213 @@
+import Foundation
+import Security
+
+typealias JSON = [String: Any]
+struct Problem: LocalizedError {
+    var message: String
+    init(_ text: String) { message = text }
+    var errorDescription: String? { message }
+}
+func object(_ data: Data) throws -> JSON {
+    guard let j = try JSONSerialization.jsonObject(with: data) as? JSON else {
+        throw Problem("Unexpected response.")
+    }
+    return j
+}
+func bytes(_ j: JSON) throws -> Data { try JSONSerialization.data(withJSONObject: j) }
+func number(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+extension Dictionary where Key == String, Value == Any {
+    func sub(_ key: String) -> JSON { self[key] as? JSON ?? [:] }
+    func list(_ key: String) -> [JSON] { self[key] as? [JSON] ?? [] }
+}
+let prefs = UserDefaults.standard
+let preview = CommandLine.arguments.contains("--demo")
+func temp(_ v: Double?) -> String { v.map { String(format: "%.1f°", $0) } ?? "—" }
+func humidity(_ v: Double?) -> String { v.map { String(format: "%.0f%%", $0) } ?? "—" }
+func tenth(_ v: Double?) -> Int64 { v.map { Int64(($0 * 10).rounded()) } ?? -9999 }
+var calendar: Calendar {
+    var c = Calendar(identifier: .gregorian)
+    if let tz = TimeZone(identifier: prefs.string(forKey: "timezone") ?? "") { c.timeZone = tz }
+    return c
+}
+func formatted(_ d: Date, _ format: String) -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.timeZone = calendar.timeZone
+    f.dateFormat = format
+    return f.string(from: d)
+}
+func dayKey(_ d: Date) -> String { formatted(d, "yyyy-MM-dd") }
+func timestamp(_ v: Any?) -> Date? {
+    guard let s = v as? String else { return nil }
+    return (try? Date(s, strategy: .iso8601.time(includingFractionalSeconds: true)))
+        ?? (try? Date(s, strategy: .iso8601))
+}
+enum Control {
+    case temperature(Double)
+    case on(Double)
+    case off, resume
+    var target: Double? {
+        switch self {
+        case .temperature(let t), .on(let t): return t
+        case .off, .resume: return nil
+        }
+    }
+    var requested: Int64 {
+        if case .off = self { return 0 }
+        return tenth(target)
+    }
+}
+enum Demand: String {
+    case heating = "Heating"
+    case idle = "Idle"
+    case off = "Off"
+    case unknown = "Unknown"
+    case offline = "Offline"
+}
+struct Room {
+    var id: Int, name: String, air: Double?, rh: Double?, target: Double?
+    var online = true, manual = false
+    // Current demand comes from the device, independent of the chosen setpoint.
+    var heating: Bool?
+    var demand: Demand {
+        if !online { return .offline }
+        if target == nil { return .off }
+        guard let heating else { return .unknown }
+        return heating ? .heating : .idle
+    }
+    var restoreKey: String { "lastTarget.\(prefs.integer(forKey: "home")).\(id)" }
+    var restore: Double {
+        let saved = prefs.double(forKey: restoreKey)
+        return min(maxT, max(minT, saved > 0 ? saved : 20))
+    }
+    var serials = [String]()
+    var aid: Int?
+    var minT = 5.0, maxT = 25.0
+    static func decode(_ zones: [JSON], _ snapshot: JSON) -> [Room] {
+        zones.compactMap { z in
+            guard let id = z["id"] as? Int, z["type"] as? String == "HEATING" else { return nil }
+            let s = snapshot.sub("zoneStates").sub(String(id))
+            let p = s.sub("sensorDataPoints")
+            let setting = s.sub("setting")
+            let air = number(p.sub("insideTemperature")["celsius"])
+            return Room(
+                id: id, name: z["name"] as? String ?? "Room \(id)", air: air,
+                rh: number(p.sub("humidity")["percentage"]),
+                target: setting["power"] as? String == "ON"
+                    ? number(setting.sub("temperature")["celsius"]) : nil,
+                online: air != nil && s.sub("link")["state"] as? String != "OFFLINE",
+                manual: s["overlay"] is JSON,
+                heating: number(s.sub("activityDataPoints").sub("heatingPower")["percentage"]).map { $0 > 0 },
+                serials: z.list("devices").compactMap { $0["serialNo"] as? String })
+        }
+    }
+}
+struct Day {
+    var cached = false
+    var start: Date
+    var duration: Double
+    var air = [Double](), rh = [Double](), heat = [(Double, Double, Double)](),
+        targets = [(Double, Double, Double)]()
+    init(_ date: Date, _ report: JSON = [:]) {
+        let interval = calendar.dateInterval(of: .day, for: date)!
+        start = interval.start
+        duration = interval.duration
+        let m = report.sub("measuredData")
+        for p in m.sub("insideTemperature").list("dataPoints") {
+            if let d = timestamp(p["timestamp"]), let v = number(p.sub("value")["celsius"]) {
+                air += [d.timeIntervalSince(start), v]
+            }
+        }
+        let h = m.sub("humidity")
+        for p in h.list("dataPoints") {
+            if let d = timestamp(p["timestamp"]),
+                let v = number(p["value"]) ?? number(p.sub("value")["percentage"])
+            {
+                rh += [
+                    d.timeIntervalSince(start),
+                    h["percentageUnit"] as? String == "UNIT_INTERVAL" || v < 1 ? v * 100 : v,
+                ]
+            }
+        }
+        for name in ["callForHeat", "settings"] {
+            for p in report.sub(name).list("dataIntervals") {
+                guard let a = timestamp(p["from"]), let b = timestamp(p["to"]) else { continue }
+                let x = max(0, a.timeIntervalSince(start))
+                let y = min(duration, b.timeIntervalSince(start))
+                if y <= x { continue }
+                if let level = ["LOW": 0.33, "MEDIUM": 0.66, "HIGH": 1.0][p["value"] as? String ?? ""] {
+                    heat.append((x, y, level))
+                }
+                if let t = number(p.sub("value").sub("temperature")["celsius"]) { targets.append((x, y, t)) }
+            }
+        }
+    }
+}
+
+// The login Keychain used by ad hoc builds is the file-based Keychain.
+// Disable its automatic UI inside HemaTado. Never weaken the item's ACL.
+// Serialize calls because this setting is shared by the process.
+enum Vault {
+    private static let lock = NSLock()
+    private static func access<T>(_ action: () throws -> T) throws -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
+            throw Problem("Keychain unavailable.")
+        }
+        return try action()
+    }
+    private static func query(_ name: String) -> JSON {
+        let account = prefs.string(forKey: "keychain." + name) ?? name
+        return [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "org.hematado.mac",
+            kSecAttrAccount as String: account,
+        ]
+    }
+    static func get(_ name: String) throws -> JSON? {
+        try access {
+            var q = query(name)
+            q[kSecReturnData as String] = true
+            var item: CFTypeRef?
+            let code = SecItemCopyMatching(q as CFDictionary, &item)
+            if code == errSecItemNotFound { return nil }
+            guard code == errSecSuccess, let data = item as? Data else {
+                throw Problem("Sign in to tado° again to restore cloud readings.")
+            }
+            return try object(data)
+        }
+    }
+    // A user-initiated browser login creates a fresh entry. It never needs
+    // to read, overwrite or delete a different build's protected credentials.
+    static func insert(_ name: String, _ info: JSON) throws {
+        try access {
+            let account = name + "." + UUID().uuidString
+            var q = query(name)
+            q[kSecAttrAccount as String] = account
+            q[kSecValueData as String] = try bytes(info)
+            q[kSecAttrLabel as String] = "HemaTado " + name
+            q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else {
+                throw Problem("Could not save this connection in Keychain.")
+            }
+            prefs.set(account, forKey: "keychain." + name)
+        }
+    }
+    static func save(_ name: String, _ info: JSON?) throws {
+        try access {
+            let q = query(name)
+            if let info {
+                let attributes = [kSecValueData as String: try bytes(info)]
+                guard SecItemUpdate(q as CFDictionary, attributes as CFDictionary) == errSecSuccess else {
+                    throw Problem("Sign in to tado° again to restore cloud readings.")
+                }
+            } else {
+                let code = SecItemDelete(q as CFDictionary)
+                guard code == errSecSuccess || code == errSecItemNotFound else {
+                    throw Problem("Could not remove Keychain entry.")
+                }
+                prefs.removeObject(forKey: "keychain." + name)
+            }
+        }
+    }
+}
