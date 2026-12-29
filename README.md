@@ -10,7 +10,8 @@
   Apple silicon · macOS 15 or later · Under 1 MB
 </p>
 <p align="center">
-  <a href="BUILDING.md"><strong>Build for Mac</strong></a> · <a href="#get-started">Get started</a>
+  <a href="https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.2.3/HemaTado-0.2.3-arm64.zip"><strong>Download HemaTado 0.2.3 for Mac</strong></a> · <a href="https://github.com/JovanVeljanoski/HemaTado/releases/tag/v0.2.3">Release notes</a>
+  <br><sub>278 KB ZIP · This build is not notarized by Apple.</sub>
 </p>
 
 <p align="center">
@@ -26,8 +27,8 @@ Everything fits in one window. Close it and HemaTado quits. There’s no menu ba
 
 ## Get started
 
-1. [Build the app](BUILDING.md) and open **HemaTado**.
-2. Choose **Connect to tado°**. Check that the codes match, then approve the connection in your browser.
+1. [Download the ZIP](https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.2.3/HemaTado-0.2.3-arm64.zip), unzip it and move **HemaTado.app** to Applications. The app is ad hoc signed and unnotarized, so macOS may block it on first launch. You can also [build it from source](BUILDING.md).
+2. Open **HemaTado** and choose **Connect to tado°**. Check that the codes match, then approve the connection in your browser.
 3. Click the room name to switch rooms. Use **−** or **+** to adjust the target by 0.5 °C.
 
 HemaTado uses the first home on your account and displays Celsius. **tado° X and Intel Macs are unsupported.**
@@ -67,6 +68,6 @@ HemaTado keeps the cloud session in macOS Keychain and the local pairing in a se
 
 Swift and AppKit draw the window. The Blood code compiles into the app, so there’s no separate runtime to install.
 
-[Build from source](BUILDING.md) · [Report an issue](https://github.com/JovanVeljanoski/HemaTado/issues)
+[MIT license](LICENSE) · [Build from source](BUILDING.md) · [Report an issue](https://github.com/JovanVeljanoski/HemaTado/issues)
 
 HemaTado is an independent project, unaffiliated with tado°.
