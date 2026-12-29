@@ -43,13 +43,20 @@ HemaTado uses the first home on your account and displays Celsius. **tado° X an
 
 ## At home and away
 
-**Cloud** works anywhere with internet. Automatic room checks are at least 30 minutes apart and slow down as the daily allowance runs low. Temperature adjustments last until the next schedule block. Switching a room on or off holds that choice until you change it or resume the schedule.
+HemaTado uses your paired bridge whenever it’s available. It switches to **Cloud** when you leave home and reconnects automatically when the bridge is back in reach.
 
-**Local** lets your Mac talk directly to your Internet Bridge on home Wi-Fi. HemaTado checks the bridge about once a minute while the window is visible. Manual changes follow the duration set on the bridge. If the bridge is unavailable, HemaTado falls back to Cloud and keeps checking for the bridge independently of the cloud timer. Daily graphs and **Resume schedule** always use Cloud.
+| Connection | Automatic room checks | How long changes last |
+| --- | --- | --- |
+| **Local** · Home Wi-Fi | About once a minute with the window visible, or every five minutes for background alerts | Your bridge sets the duration of manual changes. |
+| **Cloud** · Anywhere with internet | Every 30 minutes or longer, depending on your daily allowance | Temperature changes last until the next schedule block. Switching a room on or off lasts until you change it or resume the schedule. |
 
-Hover over the room temperature or humidity to see each local reading and the sensor in use. In rooms with one recognized wall thermostat or wireless temperature sensor, both readings come from that sensor. Otherwise HemaTado uses the first matched thermostat in the saved room order. The time shows when HemaTado last checked the bridge. Refreshing can’t force a sensor to send a new measurement.
+**Which sensor am I seeing?** Hover over the temperature or humidity in Local mode to compare devices. If the room has one recognized wall thermostat or wireless temperature sensor, HemaTado uses it for both readings. Otherwise it uses the first matching thermostat in the saved room order.
 
-With the window closed, HemaTado checks rooms only if alerts are enabled, about every five minutes on Local. Graphs refresh automatically about once an hour while visible. Alerts depend on the latest successful reading and can miss brief changes between checks. They pause when your Mac sleeps or you quit.
+**How fresh is the reading?** The time shows the last bridge check. Press **⌘R** to check again. The sensor may still report the same measurement.
+
+**Daily graphs** and **Resume schedule** always use Cloud. Graphs refresh about once an hour while visible.
+
+**Background checks** run only with alerts enabled. Alerts can miss brief changes between checks. They pause when your Mac sleeps or you quit HemaTado.
 
 To use Local, choose **Settings → Pair bridge** and enter the eight-digit HomeKit code printed on the bridge. This takes its HomeKit pairing slot. If Apple Home or another controller already uses it, stay on Cloud. Before removing HemaTado, unpair it in Settings while at home. If your bridge is permanently unavailable, you can forget it when signing out. This deletes the key on your Mac and leaves the bridge paired, so using it again may require a HomeKit reset.
 
