@@ -10,8 +10,8 @@
   Apple silicon · macOS 15 or later · Under 1 MB
 </p>
 <p align="center">
-  <a href="https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.2/HemaTado-0.3.2-arm64.zip"><strong>Download HemaTado 0.3.2 for Mac</strong></a> · <a href="https://github.com/JovanVeljanoski/HemaTado/releases/tag/v0.3.2">Release notes</a>
-  <br><sub>312 KB ZIP · This build is not notarized by Apple.</sub>
+  <a href="https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.3/HemaTado-0.3.3-arm64.zip"><strong>Download HemaTado 0.3.3 for Mac</strong></a> · <a href="https://github.com/JovanVeljanoski/HemaTado/releases/tag/v0.3.3">Release notes</a>
+  <br><sub>314 KB ZIP · This build is not notarized by Apple.</sub>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@ Close the window with the red button or **⌘W**. HemaTado stays in the Dock, re
 
 ## Get started
 
-1. [Download the ZIP](https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.2/HemaTado-0.3.2-arm64.zip), unzip it and move **HemaTado.app** to Applications. The app is ad hoc signed and unnotarized, so macOS may block it on first launch. You can also [build it from source](BUILDING.md).
+1. [Download the ZIP](https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.3/HemaTado-0.3.3-arm64.zip), unzip it and move **HemaTado.app** to Applications. The app is ad hoc signed and unnotarized, so macOS may block it on first launch. You can also [build it from source](BUILDING.md).
 2. Open **HemaTado** and choose **Connect to tado°**. Check that the codes match, then approve the connection in your browser.
 3. Click the room name to switch rooms. Use **−** or **+** to adjust the target by 0.5 °C.
 
@@ -37,7 +37,7 @@ HemaTado uses the first home on your account and displays Celsius. **tado° X an
 
 - **Is the heating on?** Green means the room is asking for heat. **Idle** means heating is enabled but the room doesn’t need it right now. The light reflects the last room reading, so it can’t tell you whether the boiler is running.
 - **Want it warmer later?** Switch the room off, set the next target and switch it back on when you’re ready. **Resume schedule** hands control back to tado°.
-- **What happened overnight?** Browse days with the arrows and hover to see readings. Click the labels to show or hide **Inside temperature**, **Humidity**, **Heating** and **Outside temperature**. HemaTado remembers your choices. Darker bands mean stronger heating demand.
+- **What happened overnight?** Browse days with the arrows. Hover over the graph to see the nearest recorded room reading, its time and units. Click the labels to show or hide **Inside temperature**, **Humidity**, **Heating** and **Outside temperature**. HemaTado remembers your choices. Darker bands mean stronger heating demand.
 - **How cold was it outside?** Outside temperature starts off. Turn it on to see the weather in your tado° daily report on the same scale as your room. Some days have only a few readings or none at all. Older cached days may need a fresh report.
 - **Want a heads-up?** Press **⌘,** to set high or low temperature and humidity alerts for all rooms. Alerts are off by default. Allow notifications when prompted. On the first reading at or beyond a limit, HemaTado sends a notification. The Dock badge counts affected rooms, even with the window closed. Each alert resets once the reading is back inside its limit by 0.3 °C or 2 humidity percentage points.
 

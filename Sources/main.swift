@@ -131,7 +131,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         resume.layer?.cornerRadius = 11
         resume.layer?.borderWidth = 1
         hint = view.label("", boxAt(27, 300, 279, 22), font(12, .medium), muted)
-        _ = view.label("Daily climate", boxAt(27, 350, 174, 28), font(17, .semibold))
+        view.label("Daily climate", boxAt(27, 350, 174, 28), font(17, .semibold)).toolTip =
+            "History comes from the tado° cloud report. Local readings above come directly from your bridge."
         back = view.button(
             "Previous day", "chevron.left", boxAt(271, 342, 34, 34), self, #selector(navigate(_:)))
         next = view.button("Next day", "chevron.right", boxAt(443, 342, 34, 34), self, #selector(navigate(_:)))
@@ -187,16 +188,34 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                     b.performClick(nil)
                     precondition(b.state == before)
                 }
+                let original = chart.day
+                var example = Day(Date())
+                example.air = [3600, 18.9]
+                example.rh = [3600, 57]
+                example.outside = [(0, 7200, -12.5)]
+                example.targets = [(0, 3650, 21.5)]
+                chart.day = example
                 for mask in 0..<16 {
                     for b in chart.toggles {
                         let visible = (mask & (1 << b.tag)) != 0
                         if (b.state == .on) != visible { b.performClick(nil) }
                         precondition((b.state == .on) == visible)
                     }
-                    chart.pointer = 0.4
+                    chart.pointer = 3720 / example.duration
                     let rep = chart.bitmapImageRepForCachingDisplay(in: chart.bounds)!
                     chart.cacheDisplay(in: chart.bounds, to: rep)
+                    if mask == 0 { continue }
+                    let fields = chart.hoverText
+                    let snapped = mask & 3 != 0
+                    let stamp = formatted(example.start.addingTimeInterval(snapped ? 3600 : 3720), "HH:mm")
+                    precondition(fields.hasPrefix("Time: " + stamp))
+                    let indoor = mask & 8 == 0 ? "Temperature: 18.9°" : "Inside: 18.9°"
+                    precondition(fields.contains(indoor) == (mask & 1 != 0))
+                    precondition(fields.contains("Humidity: 57%") == (mask & 2 != 0))
+                    precondition(fields.contains("Outside: -12.5°") == (mask & 8 != 0))
+                    precondition(fields.contains("Target: 21.5°") == (mask & 4 != 0 && snapped))
                 }
+                chart.day = original
                 chart.resetToggles()
                 print("All 16 graph selections, rendering and defaults passed")
                 var local = self.rooms
@@ -262,7 +281,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         if preview && CommandLine.arguments.contains("--render") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 self.capture(self.view, "window")
+                self.chart.pointer = 0.32
+                self.capture(self.view, "hover")
                 self.chart.toggles[3].performClick(nil)
+                self.chart.day?.targets = [(0, 86400, 21.5)]
                 self.chart.pointer = 0.32
                 self.capture(self.view, "outside")
                 self.chart.toggles[3].performClick(nil)

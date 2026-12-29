@@ -161,6 +161,69 @@ final class Chart: NSView {
         }
     }
 
+    // A report point can precede the cursor, especially at the live edge of
+    // today's graph. Keep the time, markers and interval lookups together.
+    private func hoverTime(_ fraction: Double, duration: Double) -> Double {
+        let cursor = fraction * duration
+        var time = cursor
+        var distance = 1000.0
+        for line in [room, rh] {
+            for i in 0..<line.count {
+                let t = line.points[2 + 3 * i] * duration
+                if abs(t - cursor) < distance {
+                    time = t
+                    distance = abs(t - cursor)
+                }
+            }
+        }
+        // Weather slots are individual observations, unlike weather intervals.
+        if distance == 1000, outsideEnabled, let day {
+            for (start, end, _) in day.outside where start == end && abs(start - cursor) < distance {
+                time = start
+                distance = abs(start - cursor)
+            }
+        }
+        return time.rounded()
+    }
+
+    #if SMOKE
+        private(set) var hoverText = ""
+    #endif
+
+    private func drawReadout(_ fields: [(String, String)]) {
+        let size: CGFloat = fields.count == 5 ? 11.5 : 12
+        let label = font(size, .regular)
+        let value = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+        let readout = NSMutableAttributedString(string: "")
+        for (name, reading) in fields {
+            let gap = readout.length == 0 ? "" : "    "
+            let prefix = name.isEmpty ? "" : name + ": "
+            readout.append(
+                NSAttributedString(
+                    string: gap + prefix,
+                    attributes: [.font: label, .foregroundColor: NSColor.white.withAlphaComponent(0.78)]))
+            readout.append(
+                NSAttributedString(
+                    string: reading, attributes: [.font: value, .foregroundColor: NSColor.white]))
+        }
+        let measured = readout.size()
+        let width = measured.width + 16 <= plot.width + 8 ? plot.width + 8 : bounds.width
+        let bar = boxAt(bounds.midX - width / 2, 152, width, 23)
+        paint(bar, ink, 8)
+        let scale = min(1, (bar.width - 16) / measured.width)
+        #if SMOKE
+            hoverText = readout.string
+            precondition(scale >= 0.9)
+        #endif
+        NSGraphicsContext.saveGraphicsState()
+        let transform = NSAffineTransform()
+        transform.translateX(by: bar.midX, yBy: bar.midY)
+        transform.scale(by: scale)
+        transform.concat()
+        readout.draw(at: NSPoint(x: -measured.width / 2, y: -measured.height / 2))
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         func note(_ s: String) { text(s, bounds.midX, 72, font(13), muted, 0.5) }
         guard toggles.contains(where: { $0.state == .on }) else {
@@ -200,7 +263,11 @@ final class Chart: NSView {
             let x = i == 4 ? p.maxX : px(Double(i) * 21600)
             text(ticks[i], x, 159, font(11, .medium), muted, 0.5)
         }
-        var values = [String]()
+        let hover = pointer.map { hoverTime($0, duration: len) }
+        var values = [(String, String)]()
+        if let hover {
+            values.append(("Time", clock.string(from: day.start.addingTimeInterval(hover))))
+        }
         var low = room.count > 0 ? room.points[0] : Double.infinity
         var high = room.count > 0 ? room.points[1] : -Double.infinity
         for (_, _, v) in outside {
@@ -210,9 +277,10 @@ final class Chart: NSView {
         func axis(_ lo: Double, _ hi: Double, _ c: NSColor, humidityMode: Bool) {
             for i in 0...2 {
                 let v = hi - (hi - lo) * Double(i) / 2
+                let y = min(p.minY + p.height * Double(i) / 2 - 7, p.maxY - 13)
                 text(
                     humidityMode ? humidity(v) : temp(v), humidityMode ? p.maxX + 6 : p.minX - 5,
-                    p.minY + p.height * Double(i) / 2 - 7, font(10.5, .medium), c, humidityMode ? 0 : 1)
+                    y, font(10.5, .medium), c, humidityMode ? 0 : 1)
             }
         }
         if low < high {
@@ -231,9 +299,7 @@ final class Chart: NSView {
             path.lineWidth = 2
             path.lineJoinStyle = .round
             path.lineCapStyle = .round
-            var closest = Double.infinity
-            var selected = 0.0
-            var marker = NSPoint.zero
+            var selected: (NSPoint, Double)?
             for i in 0..<n {
                 let frac = points[2 + i * 3]
                 let value = lo + (hi - lo) * points[3 + i * 3]
@@ -244,22 +310,22 @@ final class Chart: NSView {
                     c.setFill()
                     NSBezierPath(ovalIn: boxAt(pt.x - 2.4, pt.y - 2.4, 4.8, 4.8)).fill()
                 }
-                if let pointer, abs(frac - pointer) < closest {
-                    closest = abs(frac - pointer)
-                    marker = pt
-                    selected = value
+                if let hover, (frac * len).rounded() == hover {
+                    selected = (pt, value)
                 }
             }
             c.setStroke()
             path.stroke()
-            if closest * len < 1000 {
+            if let (marker, value) = selected {
                 c.setFill()
                 NSBezierPath(ovalIn: boxAt(marker.x - 4, marker.y - 4, 8, 8)).fill()
-                values.append(humidityMode ? humidity(selected) : "Inside " + temp(selected))
+                if humidityMode {
+                    values.append(("Humidity", humidity(value)))
+                } else {
+                    values.append((outside.isEmpty ? "Temperature" : "Inside", temp(value)))
+                }
             }
         }
-        var nearest = Double.infinity
-        var weather = ""
         var last: (Double, CGFloat)?
         let path = NSBezierPath()
         path.lineWidth = 2
@@ -275,28 +341,18 @@ final class Chart: NSView {
             path.line(to: NSPoint(x: px(b), y: y))
             if a == b { NSBezierPath(ovalIn: boxAt(px(a) - 3, y - 3, 6, 6)).fill() }
             last = (b, y)
-            if let pointer {
-                let t = pointer * len
-                let distance = max(0, a - t, t - b)
-                if distance <= nearest && (distance == 0 || (a == b && distance < 1000)) {
-                    weather = "Outside " + temp(v)
-                    nearest = distance
-                }
+            if let hover, a == b ? hover == a.rounded() : (a <= hover && hover < b) {
+                values.append(("Outside", temp(v)))
             }
         }
         path.stroke()
-        if let pointer {
-            let t = pointer * len
-            paint(boxAt(px(t), p.minY, 1, p.height), ink.withAlphaComponent(0.3))
-            if !weather.isEmpty { values.append(weather) }
-            if heating, let target = day.targets.first(where: { $0.0 <= t && t < $0.1 }) {
-                values.append("Set " + temp(target.2))
+        if let hover {
+            paint(boxAt(px(hover), p.minY, 1, p.height), ink.withAlphaComponent(0.3))
+            if heating, let target = day.targets.first(where: { $0.0 <= hover && hover < $0.1 }) {
+                values.append(("Target", temp(target.2)))
             }
-            let s =
-                clock.string(from: day.start.addingTimeInterval(t)) + "    "
-                + (values.isEmpty ? "No reading" : values.joined(separator: "   "))
-            paint(boxAt(36, 152, 374, 23), ink, 8)
-            text(s, 223, 156, font(12, .medium), .white, 0.5)
+            if values.count == 1 { values.append(("", "No reading")) }
+            drawReadout(values)
         } else if missing {
             paint(boxAt(106, 13, 234, 18), paper.withAlphaComponent(0.94), 6)
             text(noWeather, 223, 15, font(11, .medium), muted, 0.5)

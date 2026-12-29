@@ -1,4 +1,4 @@
-HemaTado 0.3.2
+HemaTado 0.3.3
 Independent Mac app for tado° V3 and V3+ heating rooms.
 
 Requirements
@@ -16,7 +16,7 @@ Choose a room by clicking its name. A green light means that room is requesting 
 
 The room switch remembers the target when you turn heating off in HemaTado. While off, + and − adjust the next target without starting the heat. It defaults to 20°C if there's no saved target. Local changes follow your bridge’s manual duration. Cloud switch changes stay in force until canceled. Cloud temperature adjustments last until the next schedule block. Resume schedule uses the cloud to remove the override.
 
-Click any label below Daily climate to show or hide that part of the graph. Your choices are saved. Outside temperature starts off and uses weather readings from the tado° daily report when available. Hover over the chart to see values at a specific time.
+Click any label below Daily climate to show or hide that part of the graph. Your choices are saved. Outside temperature starts off and uses weather readings from the tado° daily report when available. Hover over the chart to see the nearest recorded room reading, its time and units. The graph uses the tado° cloud report, so it can differ from live bridge readings.
 
 HemaTado tries the paired bridge first and returns to it automatically when it becomes available. Hover over the local temperature or humidity to see the sensor in use and compare devices. The time shows the last successful check. Use ⌘R to refresh. Close the window with the red button or ⌘W and click the Dock icon to bring it back. Press ⌘Q to quit completely.
 
