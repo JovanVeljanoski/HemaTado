@@ -64,36 +64,48 @@ final class Bridge {
     private var rx: UInt64 = 0, tx: UInt64 = 0
     private var buffer = Data()
     private static let io = DispatchQueue(label: "org.hematado.network")
-    static func locate() throws -> String {
+    // Browse the generic service type first. Never send a query containing
+    // the saved home bridge name to a network that hasn't advertised it.
+    private static func nearby(named expected: String?, timeout: Double) throws -> [NWBrowser.Result] {
         let discovery = NWBrowser(for: .bonjourWithTXTRecord(type: "_hap._tcp", domain: "local."), using: .tcp)
         let signal = DispatchSemaphore(value: 0)
+        let matches: @Sendable (NWBrowser.Result) -> Bool = { result in
+            guard case .service(let name, _, _, _) = result.endpoint else { return false }
+            if let expected { return name == expected }
+            return name.hasPrefix("tado Internet Bridge")
+        }
         discovery.browseResultsChangedHandler = { results, _ in
-            if results.contains(where: {
-                if case .service(let name, _, _, _) = $0.endpoint {
-                    return name.hasPrefix("tado Internet Bridge")
-                }
-                return false
-            }) {
-                signal.signal()
-            }
+            if results.contains(where: matches) { signal.signal() }
         }
         discovery.start(queue: io)
         defer { discovery.cancel() }
-        guard signal.wait(timeout: .now() + 5) == .success else {
-            throw Problem("No tado° bridge found on this network.")
+        guard signal.wait(timeout: .now() + timeout) == .success else {
+            throw Problem("No matching tado° bridge found on this network.")
         }
-        Thread.sleep(forTimeInterval: 0.35)
+        if expected == nil { Thread.sleep(forTimeInterval: 0.35) }
+        return discovery.browseResults.filter(matches)
+    }
+    static func advertisedEndpoint(_ name: String, timeout: Double) throws -> NWEndpoint {
+        let results = try nearby(named: name, timeout: timeout)
+        for result in results {
+            guard case .service(let advertised, let type, let domain, let interface) = result.endpoint,
+                let network = interface ?? result.interfaces.first
+            else { continue }
+            return .service(name: advertised, type: type, domain: domain, interface: network)
+        }
+        throw Problem("Bridge unreachable.")
+    }
+    static func locate() throws -> String {
+        let results = try nearby(named: nil, timeout: 5)
         let matches = Set(
-            discovery.browseResults.compactMap { result -> String? in
-                if case .service(let name, _, _, _) = result.endpoint, name.hasPrefix("tado Internet Bridge") {
-                    return name
-                }
+            results.compactMap { result -> String? in
+                if case .service(let name, _, _, _) = result.endpoint { return name }
                 return nil
             })
         guard matches.count == 1, let name = matches.first else {
             throw Problem("Expected one tado° Internet Bridge.")
         }
-        for result in discovery.browseResults {
+        for result in results {
             if case .service(let found, _, _, _) = result.endpoint, found == name,
                 case .bonjour(let txt) = result.metadata, let sf = txt["sf"], let flags = Int(sf)
             {
@@ -116,7 +128,7 @@ final class Bridge {
         let ep: NWEndpoint =
             simulator
             ? .hostPort(host: "127.0.0.1", port: 51836)
-            : .service(name: service, type: "_hap._tcp", domain: "local.", interface: nil)
+            : try Self.advertisedEndpoint(service, timeout: connectTimeout)
         connection = NWConnection(to: ep, using: .tcp)
         let gate = DispatchSemaphore(value: 0)
         connection.stateUpdateHandler = { state in

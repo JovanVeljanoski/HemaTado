@@ -192,9 +192,7 @@ final class Cloud {
     }
     func report(_ id: Int, _ d: Date, explicit: Bool) throws -> Day {
         let key = "\(home)-\(id)-" + dayKey(d)
-        let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("org.hematado.mac/Reports")
-        let file = folder.appendingPathComponent(key)
+        let file = ReportCache.directory.appendingPathComponent(key)
         let saved =
             (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
             ?? .distantPast
@@ -214,9 +212,7 @@ final class Cloud {
             let data = try api(path + "/zones/\(id)/dayReport?date=" + dayKey(d))
             let j = try object(data)
             guard j["measuredData"] is JSON else { throw Problem("No daily measurements available.") }
-            try? FileManager.default.createDirectory(
-                at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try? data.write(to: file, options: .atomic)
+            try? ReportCache.save(j, to: file)
             return Day(d, j)
         } catch {
             if let data = try? Data(contentsOf: file), let j = try? object(data) {

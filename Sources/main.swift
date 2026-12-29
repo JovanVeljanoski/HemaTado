@@ -38,6 +38,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     var followingToday = true
     func applicationDidFinishLaunching(_ notification: Notification) {
         prefs.register(defaults: ["left": 100])
+        if !preview && !prefs.bool(forKey: "chartCacheOnly") {
+            reports.async {
+                do {
+                    try ReportCache.migrate(in: ReportCache.directory)
+                    prefs.set(true, forKey: "chartCacheOnly")
+                } catch { /* Retry on the next launch without interrupting room readings. */  }
+            }
+        }
         let menu = NSMenu()
         let root = NSMenuItem()
         menu.addItem(root)
@@ -802,8 +810,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             do {
                 self.reports.sync {}
                 try Vault.save("cloud", nil)
-                let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-                    .appendingPathComponent("org.hematado.mac/Reports")
+                let dir = ReportCache.directory
                 if FileManager.default.fileExists(atPath: dir.path) {
                     try FileManager.default.removeItem(at: dir)
                 }

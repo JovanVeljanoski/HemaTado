@@ -19,8 +19,9 @@ extension Dictionary where Key == String, Value == Any {
     func sub(_ key: String) -> JSON { self[key] as? JSON ?? [:] }
     func list(_ key: String) -> [JSON] { self[key] as? [JSON] ?? [] }
 }
-let prefs = UserDefaults.standard
 let preview = CommandLine.arguments.contains("--demo")
+// Preview screenshots must not inherit the user's settings, quota or pairing status.
+let prefs = preview ? UserDefaults(suiteName: "org.hematado.mac.preview")! : UserDefaults.standard
 func temp(_ v: Double?) -> String { v.map { String(format: "%.1f°", $0) } ?? "—" }
 func humidity(_ v: Double?) -> String { v.map { String(format: "%.0f%%", $0) } ?? "—" }
 func tenth(_ v: Double?) -> Int64 { v.map { Int64(($0 * 10).rounded()) } ?? -9999 }

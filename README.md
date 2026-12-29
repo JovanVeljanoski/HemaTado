@@ -10,8 +10,8 @@
   Apple silicon · macOS 15 or later · Under 1 MB
 </p>
 <p align="center">
-  <a href="https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.2.3/HemaTado-0.2.3-arm64.zip"><strong>Download HemaTado 0.2.3 for Mac</strong></a> · <a href="https://github.com/JovanVeljanoski/HemaTado/releases/tag/v0.2.3">Release notes</a>
-  <br><sub>278 KB ZIP · This build is not notarized by Apple.</sub>
+  <a href="https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.2.4/HemaTado-0.2.4-arm64.zip"><strong>Download HemaTado 0.2.4 for Mac</strong></a> · <a href="https://github.com/JovanVeljanoski/HemaTado/releases/tag/v0.2.4">Release notes</a>
+  <br><sub>287 KB ZIP · This build is not notarized by Apple.</sub>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@ Everything fits in one window. Close it and HemaTado quits. There’s no menu ba
 
 ## Get started
 
-1. [Download the ZIP](https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.2.3/HemaTado-0.2.3-arm64.zip), unzip it and move **HemaTado.app** to Applications. The app is ad hoc signed and unnotarized, so macOS may block it on first launch. You can also [build it from source](BUILDING.md).
+1. [Download the ZIP](https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.2.4/HemaTado-0.2.4-arm64.zip), unzip it and move **HemaTado.app** to Applications. The app is ad hoc signed and unnotarized, so macOS may block it on first launch. You can also [build it from source](BUILDING.md).
 2. Open **HemaTado** and choose **Connect to tado°**. Check that the codes match, then approve the connection in your browser.
 3. Click the room name to switch rooms. Use **−** or **+** to adjust the target by 0.5 °C.
 
@@ -58,7 +58,7 @@ tado° [limits daily API requests](https://support.tado.com/en/articles/12165739
 <details>
 <summary>What stays on my Mac?</summary>
 
-HemaTado keeps the cloud session in macOS Keychain and the local pairing in a separate encrypted file tied to this Mac. It never saves the sticker code. Room preferences and cached charts stay on your Mac. There’s no analytics service or HemaTado server.
+HemaTado keeps the cloud session in macOS Keychain and the local pairing in a separate encrypted file tied to this Mac. It never saves the sticker code. Room preferences and cached charts stay on your Mac. HemaTado saves only temperature, humidity, heating demand and target intervals for the charts. Version 0.2.4 also trims older cached reports on launch. There’s no analytics service or HemaTado server.
 
 </details>
 

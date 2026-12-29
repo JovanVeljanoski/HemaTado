@@ -9,6 +9,63 @@ do {
         } catch { print(error.localizedDescription) }
         exit(0)
     }
+    let charts = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let fm = FileManager.default
+    try fm.createDirectory(at: charts, withIntermediateDirectories: false)
+    defer { try? fm.removeItem(at: charts) }
+    let file = charts.appendingPathComponent("123-4-2026-03-29")
+    let first = "2026-03-29T10:00:00Z"
+    let second = "2026-03-29T11:00:00Z"
+    let extra = "sample-private-data"
+    let reading: JSON = [
+        "timestamp": first, "value": ["celsius": 20.3, "unused": extra] as JSON, "sensor": extra,
+    ]
+    let humidity: JSON = ["timestamp": first, "value": ["percentage": 0.41, "extra": extra] as JSON]
+    let measured: JSON = [
+        "insideTemperature": ["dataPoints": [reading]],
+        "humidity": ["percentageUnit": "UNIT_INTERVAL", "dataPoints": [humidity]] as JSON, "extra": extra,
+    ]
+    let heat: JSON = ["from": first, "to": second, "value": "HIGH", "extra": extra]
+    let target: JSON = [
+        "from": first, "to": second, "value": ["temperature": ["celsius": 21.5], "mode": extra] as JSON,
+    ]
+    let report: JSON = [
+        "stripes": ["presence": "AWAY"], "weather": extra, "measuredData": measured,
+        "settings": ["dataIntervals": [target]], "callForHeat": ["dataIntervals": [heat]],
+    ]
+    let source = try bytes(report)
+    try source.write(to: file)
+    let stamp = Date(timeIntervalSince1970: 1_774_782_000)
+    try fm.setAttributes([.modificationDate: stamp], ofItemAtPath: file.path)
+    let other = charts.appendingPathComponent("other")
+    try source.write(to: other)
+    let symlink = charts.appendingPathComponent("123-4-2026-03-30")
+    try fm.createSymbolicLink(at: symlink, withDestinationURL: other)
+    try ReportCache.migrate(in: charts)
+    let untouched = try Data(contentsOf: other)
+    precondition(untouched == source)
+    let oldAttrs = try fm.attributesOfItem(atPath: file.path)
+    precondition(oldAttrs[.modificationDate] as? Date == stamp)
+    let fresh = charts.appendingPathComponent("123-4-2026-03-31")
+    try ReportCache.save(report, to: fresh)
+    for cached in [file, fresh] {
+        let data = try Data(contentsOf: cached)
+        let text = String(decoding: data, as: UTF8.self)
+        precondition(!text.contains(extra) && !text.contains("AWAY") && !text.contains("stripes"))
+        let date = timestamp(first)!
+        let chart = try Day(date, object(data))
+        let original = Day(date, report)
+        precondition(
+            chart.air == original.air && chart.rh == original.rh && chart.air.count == 2 && chart.rh.count == 2)
+        precondition(
+            chart.heat.count == 1 && chart.targets.count == 1 && chart.heat[0] == original.heat[0]
+                && chart.targets[0] == original.targets[0])
+        let attrs = try fm.attributesOfItem(atPath: cached.path)
+        precondition(attrs[.posixPermissions] as? Int == 0o600)
+    }
+    print(
+        "New and migrated charts preserve plotted data and timestamps, omit private fields and use private permissions"
+    )
     precondition(Bridge.setupCode("012-34-567") == "012-34-567")
     precondition(Bridge.setupCode("01234567") == "012-34-567")
     precondition(Bridge.setupCode("012x34567") == nil && Bridge.setupCode("1234567") == nil)
@@ -34,8 +91,8 @@ do {
     let record = try Bridge("", simulator: true).pair("123-45-678", "sim")
     try save(record)
     guard let pair = try PairingStore(folder: folder).load() else { fatalError("Missing new pairing") }
-    let file = folder.appendingPathComponent("bridge-v1.enc")
-    let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+    let keyFile = folder.appendingPathComponent("bridge-v1.enc")
+    let attrs = try FileManager.default.attributesOfItem(atPath: keyFile.path)
     precondition(attrs[.posixPermissions] as? Int == 0o600)
     print("Code entry, paired flag, encrypted storage and reload OK")
     print("Paired")
