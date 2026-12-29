@@ -41,7 +41,7 @@ You can also pass a path to the [node-tado-client](https://github.com/mattdavis9
 
 ## Continuous integration
 
-[macOS CI](https://github.com/JovanVeljanoski/HemaTado/actions/workflows/macos.yml) runs on Apple silicon for pull requests and pushes to `master`. It builds the app, verifies its signature and architecture, tests the Blood engine, runs the loopback bridge simulator and exercises the app in demo mode.
+[macOS CI](https://github.com/JovanVeljanoski/HemaTado/actions/workflows/macos.yml) runs on Apple silicon with macOS 15 and 26 for pull requests and pushes to `master`. It builds the app, verifies its signature and architecture, tests the Blood engine, runs the loopback bridge simulator and exercises the app in demo mode.
 
 On a virtual Mac, use `bash Tests/run.sh --in-memory` to skip the Secure Enclave storage test. The simulator still pairs, reads, changes the target and unpairs. Run the default test on a physical Mac before releasing to check encrypted storage as well.
 

@@ -260,13 +260,13 @@ final class Chart: NSView {
         }
         var nearest = Double.infinity
         var weather = ""
-        var last: (Double, Double)?
+        var last: (Double, CGFloat)?
         let path = NSBezierPath()
         path.lineWidth = 2
         path.lineCapStyle = .round
         blue.set()
         for (a, b, v) in outside {
-            let y = p.maxY - p.height * (v - low) / (high - low)
+            let y: CGFloat = p.maxY - p.height * (v - low) / (high - low)
             if let (end, prevY) = last, end == a {
                 path.move(to: NSPoint(x: px(a), y: prevY))
                 path.line(to: NSPoint(x: px(a), y: y))
