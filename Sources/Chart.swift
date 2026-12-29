@@ -38,6 +38,7 @@ final class Chart: NSView {
     var day: Day? {
         didSet {
             pointer = nil
+            rebuildLines()
             if let day {
                 let cal = calendar
                 clock.timeZone = cal.timeZone
@@ -74,41 +75,158 @@ final class Chart: NSView {
         pointer = nil
         needsDisplay = true
     }
+    private let blue = color(0x4560bb)
+    private(set) var toggles = [NSButton]()
+    var outsideEnabled: Bool { toggles[3].state == .on }
+    var onLegacyWeather: (() -> Void)?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let labels = ["Inside temperature", "Humidity", "Heating", "Outside temperature"]
+        var x = 0.0
+        for (i, width) in [129.0, 81, 76, 142].enumerated() {
+            let b = NSButton(title: labels[i], target: self, action: #selector(toggle(_:)))
+            b.frame = boxAt(x, 177, width, 25)
+            b.tag = i
+            b.setButtonType(.pushOnPushOff)
+            b.isBordered = false
+            b.alignment = .center
+            b.wantsLayer = true
+            b.layer?.cornerRadius = 9
+            b.layer?.borderWidth = 1
+            b.setAccessibilityLabel(labels[i])
+            b.toolTip =
+                i == 3
+                ? "Outside temperature from the tado° daily report, when available."
+                : "Show or hide " + labels[i].lowercased()
+            toggles.append(b)
+            addSubview(b)
+            x += width + 6
+        }
+        resetToggles()
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    func resetToggles() {
+        let mask = preview ? 7 : prefs.object(forKey: "chartSeries") as? Int ?? 7
+        for b in toggles {
+            b.state = mask & (1 << b.tag) == 0 ? .off : .on
+            style(b)
+        }
+        rebuildLines()
+        needsDisplay = true
+    }
+    private func style(_ b: NSButton) {
+        let c = [coral, sea, color(0xb4452c), blue][b.tag]
+        let active = b.state == .on
+        b.layer?.backgroundColor = (active ? c.withAlphaComponent(0.09) : paper).cgColor
+        b.layer?.borderColor = (active ? c.withAlphaComponent(0.28) : color(0xd7d7d4)).cgColor
+        b.image = NSImage(
+            systemSymbolName: active ? (b.tag == 2 ? "square.fill" : "minus") : "plus",
+            accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 10, weight: .bold))
+        b.imagePosition = .imageLeading
+        b.imageHugsTitle = true
+        b.contentTintColor = active ? c : muted
+        b.attributedTitle = NSAttributedString(
+            string: b.title, attributes: [.font: font(11.5, .medium), .foregroundColor: active ? ink : muted])
+    }
+    @objc private func toggle(_ b: NSButton) {
+        style(b)
+        if !preview {
+            let mask = toggles.reduce(0) { $1.state == .on ? $0 | (1 << $1.tag) : $0 }
+            prefs.set(mask, forKey: "chartSeries")
+        }
+        if b.tag == 3 && outsideEnabled && day?.legacyWeather == true { onLegacyWeather?() }
+        pointer = nil
+        rebuildLines()
+        needsDisplay = true
+    }
+
+    // Scale samples once when the data or selection changes, never on every mouse move.
+    private var room = Line([], span: 2, duration: 1)
+    private var rh = Line([], span: 10, duration: 1)
+    private func rebuildLines() {
+        let duration = day?.duration ?? 1
+        room = Line(toggles[0].state == .on ? day?.air ?? [] : [], span: 2, duration: duration)
+        rh = Line(toggles[1].state == .on ? day?.rh ?? [] : [], span: 10, duration: duration)
+    }
+
+    private struct Line {
+        var points: [Double] = []
+        var count = 0
+        init(_ data: [Double], span: Double, duration: Double) {
+            guard !data.isEmpty else { return }
+            points = [Double](repeating: 0, count: data.count / 2 * 3 + 2)
+            count = Int(ht_plot(data, data.count, duration, span, &points, points.count))
+        }
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        guard let day, !day.air.isEmpty || !day.rh.isEmpty else {
-            text(message, bounds.midX, 72, font(13), muted, 0.5)
+        func note(_ s: String) { text(s, bounds.midX, 72, font(13), muted, 0.5) }
+        guard toggles.contains(where: { $0.state == .on }) else {
+            note("Select a label below to show its readings.")
+            return
+        }
+        guard let day else {
+            note(message)
             return
         }
         let p = plot
         let len = day.duration
         func px(_ time: Double) -> Double { p.minX + p.width * time / len }
-        for i in 0...4 { paint(boxAt(p.minX, p.minY + Double(i) * p.height / 4, p.width, 1), rule) }
-        for (start, end, level) in day.heat {
-            paint(
-                boxAt(px(start), p.minY, px(end) - px(start), p.height),
-                coral.withAlphaComponent(level * bandOpacity)
-            )
-            paint(boxAt(px(start), p.maxY - 3, px(end) - px(start), 3), coral.withAlphaComponent(level * 0.7))
+        let heating = toggles[2].state == .on
+        let outside = outsideEnabled ? day.outside : []
+        let missing = outsideEnabled && outside.isEmpty
+        let noWeather =
+            day.legacyWeather ? "Outside temperature wasn’t cached." : "No outside temperature for this day."
+        guard
+            room.count > 0 || rh.count > 0 || !outside.isEmpty
+                || (heating && (!day.heat.isEmpty || !day.targets.isEmpty))
+        else {
+            note(missing ? noWeather : (heating ? "No heating recorded for this day." : message))
+            return
         }
-        for i in 0...4 {
+        for i in 0...4 { paint(boxAt(p.minX, p.minY + Double(i) * p.height / 4, p.width, 1), rule) }
+        if heating {
+            for (start, end, level) in day.heat {
+                paint(
+                    boxAt(px(start), p.minY, px(end) - px(start), p.height),
+                    coral.withAlphaComponent(level * bandOpacity))
+                paint(
+                    boxAt(px(start), p.maxY - 3, px(end) - px(start), 3), coral.withAlphaComponent(level * 0.7))
+            }
+        }
+        for i in 0...4 where pointer == nil {
             let x = i == 4 ? p.maxX : px(Double(i) * 21600)
-            text(ticks[i], x, 160, font(11, .medium), muted, 0.5)
+            text(ticks[i], x, 159, font(11, .medium), muted, 0.5)
         }
         var values = [String]()
-        for humidityMode in [false, true] {
-            let data = humidityMode ? day.rh : day.air
-            let c = humidityMode ? sea : coral
-            var points = [Double](repeating: 0, count: data.count / 2 * 3 + 2)
-            let n = Int(ht_plot(data, data.count, len, humidityMode ? 10 : 2, &points, points.count))
-            if n == 0 { continue }
-            let lo = points[0]
-            let hi = points[1]
+        var low = room.count > 0 ? room.points[0] : Double.infinity
+        var high = room.count > 0 ? room.points[1] : -Double.infinity
+        for (_, _, v) in outside {
+            low = min(low, v - 1)
+            high = max(high, v + 1)
+        }
+        func axis(_ lo: Double, _ hi: Double, _ c: NSColor, humidityMode: Bool) {
             for i in 0...2 {
                 let v = hi - (hi - lo) * Double(i) / 2
                 text(
-                    humidityMode ? humidity(v) : temp(v), humidityMode ? p.maxX + 8 : p.minX - 8,
-                    p.minY + p.height * Double(i) / 2 - 7, font(11, .medium), c, humidityMode ? 0 : 1)
+                    humidityMode ? humidity(v) : temp(v), humidityMode ? p.maxX + 6 : p.minX - 5,
+                    p.minY + p.height * Double(i) / 2 - 7, font(10.5, .medium), c, humidityMode ? 0 : 1)
             }
+        }
+        if low < high {
+            axis(low, high, outside.isEmpty ? coral : room.count > 0 ? ink : blue, humidityMode: false)
+        }
+        if rh.count > 0 { axis(rh.points[0], rh.points[1], sea, humidityMode: true) }
+        for humidityMode in [false, true] {
+            let line = humidityMode ? rh : room
+            let n = line.count
+            if n == 0 { continue }
+            let points = line.points
+            let lo = points[0]
+            let hi = points[1]
+            let c = humidityMode ? sea : coral
             let path = NSBezierPath()
             path.lineWidth = 2
             path.lineJoinStyle = .round
@@ -118,7 +236,9 @@ final class Chart: NSView {
             var marker = NSPoint.zero
             for i in 0..<n {
                 let frac = points[2 + i * 3]
-                let pt = NSPoint(x: p.minX + frac * p.width, y: p.maxY - p.height * points[3 + i * 3])
+                let value = lo + (hi - lo) * points[3 + i * 3]
+                let y = humidityMode ? points[3 + i * 3] : (value - low) / (high - low)
+                let pt = NSPoint(x: p.minX + frac * p.width, y: p.maxY - p.height * y)
                 if points[4 + i * 3] != 0 { path.move(to: pt) } else { path.line(to: pt) }
                 if i == n - 1 || points[7 + i * 3] != 0 {
                     c.setFill()
@@ -127,7 +247,7 @@ final class Chart: NSView {
                 if let pointer, abs(frac - pointer) < closest {
                     closest = abs(frac - pointer)
                     marker = pt
-                    selected = lo + (hi - lo) * points[3 + i * 3]
+                    selected = value
                 }
             }
             c.setStroke()
@@ -135,28 +255,51 @@ final class Chart: NSView {
             if closest * len < 1000 {
                 c.setFill()
                 NSBezierPath(ovalIn: boxAt(marker.x - 4, marker.y - 4, 8, 8)).fill()
-                values.append(humidityMode ? humidity(selected) : temp(selected))
+                values.append(humidityMode ? humidity(selected) : "Inside " + temp(selected))
             }
         }
+        var nearest = Double.infinity
+        var weather = ""
+        var last: (Double, Double)?
+        let path = NSBezierPath()
+        path.lineWidth = 2
+        path.lineCapStyle = .round
+        blue.set()
+        for (a, b, v) in outside {
+            let y = p.maxY - p.height * (v - low) / (high - low)
+            if let (end, prevY) = last, end == a {
+                path.move(to: NSPoint(x: px(a), y: prevY))
+                path.line(to: NSPoint(x: px(a), y: y))
+            }
+            path.move(to: NSPoint(x: px(a), y: y))
+            path.line(to: NSPoint(x: px(b), y: y))
+            if a == b { NSBezierPath(ovalIn: boxAt(px(a) - 3, y - 3, 6, 6)).fill() }
+            last = (b, y)
+            if let pointer {
+                let t = pointer * len
+                let distance = max(0, a - t, t - b)
+                if distance <= nearest && (distance == 0 || (a == b && distance < 1000)) {
+                    weather = "Outside " + temp(v)
+                    nearest = distance
+                }
+            }
+        }
+        path.stroke()
         if let pointer {
             let t = pointer * len
-            let x = px(t)
-            paint(boxAt(x, p.minY, 1, p.height), ink.withAlphaComponent(0.3))
-            if let target = day.targets.first(where: { $0.0 <= t && t < $0.1 }) {
+            paint(boxAt(px(t), p.minY, 1, p.height), ink.withAlphaComponent(0.3))
+            if !weather.isEmpty { values.append(weather) }
+            if heating, let target = day.targets.first(where: { $0.0 <= t && t < $0.1 }) {
                 values.append("Set " + temp(target.2))
             }
             let s =
                 clock.string(from: day.start.addingTimeInterval(t)) + "    "
                 + (values.isEmpty ? "No reading" : values.joined(separator: "   "))
-            paint(boxAt(99, 177, 248, 23), ink, 8)
-            text(s, 223, 181, font(12, .medium), .white, 0.5)
-        } else {
-            text("Temperature", 36, 182, font(12, .medium), ink)
-            text("Humidity", 194, 182, font(12, .medium), ink)
-            text("Heating", 346, 182, font(12, .medium), ink)
-            paint(boxAt(14, 188, 15, 3), coral, 1.5)
-            paint(boxAt(172, 188, 15, 3), sea, 1.5)
-            paint(boxAt(326, 185, 12, 10), coral.withAlphaComponent(0.3), 2)
+            paint(boxAt(36, 152, 374, 23), ink, 8)
+            text(s, 223, 156, font(12, .medium), .white, 0.5)
+        } else if missing {
+            paint(boxAt(106, 13, 234, 18), paper.withAlphaComponent(0.94), 6)
+            text(noWeather, 223, 15, font(11, .medium), muted, 0.5)
         }
     }
 }

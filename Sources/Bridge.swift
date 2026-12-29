@@ -343,7 +343,8 @@ final class Bridge {
     func set(_ room: Room, _ command: Control) throws {
         guard let aid = room.aid else { throw invalid }
         let list = try snapshot()
-        guard let match = Self.match(list, [room]).first, match.aid == aid, match.online,
+        guard let match = Self.match(list, [room]).first, match.aid == aid, match.members == room.members,
+            match.online,
             let acc = list.first(where: { $0["aid"] as? Int == aid })
         else { throw invalid }
         let c = Self.chars(acc)
@@ -395,46 +396,64 @@ final class Bridge {
             guard let aid = a["aid"] as? Int, c["11"] != nil, c["35"] != nil, c["33"] != nil else { return nil }
             return (aid, c, a)
         }
+        func serial(_ a: Thermostat) -> String {
+            (a.attributes["30"]?["value"] as? String ?? "").uppercased()
+        }
+        let assigned = Set(rooms.flatMap { $0.serials.map { $0.uppercased() } })
         let matches: [Room] = rooms.compactMap { room in
-            let serialMatches = thermostats.filter { a in
-                guard let serial = a.attributes["30"]?["value"] as? String, !serial.isEmpty else {
-                    return false
-                }
-                return room.serials.contains { $0.caseInsensitiveCompare(serial) == .orderedSame }
-            }
-            // Only scan service names for a missing or ambiguous serial.
-            var valid = serialMatches
-            if valid.count != 1 {
-                valid = (valid.isEmpty ? thermostats : valid).filter { a in
-                    a.device.list("services").contains { service in
-                        service.list("characteristics").contains { characteristic in
-                            guard hapType(characteristic["type"]) == 0x23,
-                                let name = characteristic["value"] as? String
-                            else { return false }
-                            return name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(
-                                room.name) == .orderedSame
+            let order = room.serials.map { $0.uppercased() }.filter { !$0.isEmpty }
+            var group = thermostats.filter { order.contains(serial($0)) }
+            if group.isEmpty {
+                // A name alone must identify exactly one unclaimed accessory.
+                group = thermostats.filter { a in
+                    !assigned.contains(serial(a))
+                        && a.device.list("services").contains { service in
+                            service.list("characteristics").contains { c in
+                                guard hapType(c["type"]) == 0x23, let name = c["value"] as? String else {
+                                    return false
+                                }
+                                return name.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    .caseInsensitiveCompare(room.name) == .orderedSame
+                            }
                         }
-                    }
                 }
+                guard group.count == 1 else { return nil }
+            } else {
+                // Multiple valves in a tado° zone all expose a thermostat. Only group
+                // distinct serials from the cached zone. Never rely on discovery order.
+                guard Set(group.map(serial)).count == group.count else { return nil }
+                group.sort { order.firstIndex(of: serial($0))! < order.firstIndex(of: serial($1))! }
             }
-            guard valid.count == 1, let (aid, c, _) = valid.first else { return nil }
-            guard let air = number(c["11"]?["value"]), let t = number(c["35"]?["value"]) else { return nil }
-            let rh = number(c["10"]?["value"])
+            guard let primary = group.first else { return nil }
             var r = room
-            r.air = air
-            r.rh = rh
-            r.aid = aid
-            guard let mode = number(c["33"]?["value"]) else { return nil }
-            r.target = mode == 0 ? nil : t
-            // 0F is CurrentHeatingCoolingState. Never infer heat from the target.
-            r.heating = number(c["F"]?["value"]).map { $0 == 1 }
-            // Optional HomeKit StatusActive and StatusFault, respectively.
-            r.online = number(c["75"]?["value"]) != 0 && number(c["77"]?["value"]) != 1
-            r.minT = max(5, number(c["35"]?["minValue"]) ?? 5)
-            r.maxT = min(25, number(c["35"]?["maxValue"]) ?? 25)
+            r.aid = primary.aid
+            r.members = group.map { $0.aid }
+            r.air = number(primary.attributes["11"]?["value"])
+            r.rh = number(primary.attributes["10"]?["value"])
+            r.online = true
+            r.heating = false
+            for member in group {
+                let c = member.attributes
+                guard number(c["11"]?["value"]) != nil, let t = number(c["35"]?["value"]),
+                    let mode = number(c["33"]?["value"])
+                else { return nil }
+                let target = mode == 0 ? nil : t
+                if member.aid == primary.aid { r.target = target }
+                guard target == r.target else { return nil }
+                if let state = number(c["F"]?["value"]) {
+                    if state == 1 { r.heating = true }
+                } else if r.heating != true {
+                    r.heating = nil
+                }
+                if number(c["75"]?["value"]) == 0 || number(c["77"]?["value"]) == 1 { r.online = false }
+                r.minT = max(r.minT, number(c["35"]?["minValue"]) ?? 5)
+                r.maxT = min(r.maxT, number(c["35"]?["maxValue"]) ?? 25)
+            }
+            guard r.minT <= r.maxT else { return nil }
             return r
         }
-        guard Set(matches.compactMap { $0.aid }).count == matches.count else { return [] }
+        let members = matches.flatMap { $0.members }
+        guard Set(members).count == members.count else { return [] }
         return matches
     }
 }

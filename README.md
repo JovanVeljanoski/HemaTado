@@ -10,8 +10,8 @@
   Apple silicon · macOS 15 or later · Under 1 MB
 </p>
 <p align="center">
-  <a href="https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.2.5/HemaTado-0.2.5-arm64.zip"><strong>Download HemaTado 0.2.5 for Mac</strong></a> · <a href="https://github.com/JovanVeljanoski/HemaTado/releases/tag/v0.2.5">Release notes</a>
-  <br><sub>284 KB ZIP · This build is not notarized by Apple.</sub>
+  <a href="https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.0/HemaTado-0.3.0-arm64.zip"><strong>Download HemaTado 0.3.0 for Mac</strong></a> · <a href="https://github.com/JovanVeljanoski/HemaTado/releases/tag/v0.3.0">Release notes</a>
+  <br><sub>308 KB ZIP · This build is not notarized by Apple.</sub>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@ Everything fits in one window. Close it and HemaTado quits. There’s no menu ba
 
 ## Get started
 
-1. [Download the ZIP](https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.2.5/HemaTado-0.2.5-arm64.zip), unzip it and move **HemaTado.app** to Applications. The app is ad hoc signed and unnotarized, so macOS may block it on first launch. You can also [build it from source](BUILDING.md).
+1. [Download the ZIP](https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.0/HemaTado-0.3.0-arm64.zip), unzip it and move **HemaTado.app** to Applications. The app is ad hoc signed and unnotarized, so macOS may block it on first launch. You can also [build it from source](BUILDING.md).
 2. Open **HemaTado** and choose **Connect to tado°**. Check that the codes match, then approve the connection in your browser.
 3. Click the room name to switch rooms. Use **−** or **+** to adjust the target by 0.5 °C.
 
@@ -37,14 +37,15 @@ HemaTado uses the first home on your account and displays Celsius. **tado° X an
 
 - **Is the heating on?** Green means the room is asking for heat. **Idle** means heating is enabled but the room doesn’t need it right now. The light reflects the last room reading, so it can’t tell you whether the boiler is running.
 - **Want it warmer later?** Switch the room off, set the next target and switch it back on when you’re ready. **Resume schedule** hands control back to tado°.
-- **What happened overnight?** Browse days with the arrows and hover over the graph for temperature and humidity. Darker bands mean stronger heating demand. Available history depends on your tado° account.
+- **What happened overnight?** Browse days with the arrows and hover to see readings. Click the labels to show or hide **Inside temperature**, **Humidity**, **Heating** and **Outside temperature**. HemaTado remembers your choices. Darker bands mean stronger heating demand.
+- **How cold was it outside?** Outside temperature starts off. Turn it on to see the weather in your tado° daily report on the same scale as your room. Some days have only a few readings or none at all. Older cached days may need a fresh report.
 - **Want a heads-up?** Press **⌘,** to set high or low temperature and humidity alerts for all rooms. Alerts are off by default. They only work while the app is open and your Mac is awake.
 
 ## At home and away
 
 **Cloud** works anywhere with internet. Temperature adjustments last until the next schedule block. Switching a room on or off holds that choice until you change it or resume the schedule.
 
-**Local** lets your Mac talk directly to your Internet Bridge on home Wi-Fi. Readings refresh about once a minute and manual changes follow the duration set on the bridge. Away from home, HemaTado falls back to Cloud. Daily graphs and **Resume schedule** always use Cloud.
+**Local** lets your Mac talk directly to your Internet Bridge on home Wi-Fi. Readings refresh about once a minute and manual changes follow the duration set on the bridge. HemaTado groups thermostats assigned to the same room and retries incomplete bridge readings automatically. Away from home, HemaTado falls back to Cloud. Daily graphs and **Resume schedule** always use Cloud.
 
 To use Local, choose **Settings → Pair bridge** and enter the eight-digit HomeKit code printed on the bridge. This takes its HomeKit pairing slot. If Apple Home or another controller already uses it, stay on Cloud. Before removing HemaTado, unpair it in Settings while at home. If your bridge is permanently unavailable, you can forget it when signing out. This deletes the key on your Mac and leaves the bridge paired, so using it again may require a HomeKit reset.
 
@@ -58,7 +59,7 @@ tado° [limits daily API requests](https://support.tado.com/en/articles/12165739
 <details>
 <summary>What stays on my Mac?</summary>
 
-HemaTado keeps the cloud session in macOS Keychain and the local pairing in a separate encrypted file tied to this Mac. It never saves the sticker code. Room preferences and cached charts stay on your Mac. HemaTado saves only temperature, humidity, heating demand and target intervals for the charts. Existing charts are converted on your Mac to a smaller, numeric format. Signing out clears cached charts and HemaTado notifications. There’s no analytics service or HemaTado server.
+HemaTado keeps the cloud session in macOS Keychain and the local pairing in a separate encrypted file tied to this Mac. It never saves the sticker code. Room preferences and cached charts stay on your Mac. HemaTado saves only inside and outside temperature, humidity, heating demand and target intervals for the charts. Existing charts are converted on your Mac to a smaller, numeric format. Signing out clears cached charts and HemaTado notifications. There’s no analytics service or HemaTado server.
 
 </details>
 

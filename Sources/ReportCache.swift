@@ -6,13 +6,14 @@ enum ReportCache {
     static let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("org.hematado.mac/Reports", isDirectory: true)
 
-    // Store the four plotted numeric series. Keep the date implied by the
+    // Store the plotted numeric series. Keep the date implied by the
     // file name, in the home's time zone. JSONEncoder rejects nonfinite values.
     private static func chartData(_ day: Day) throws -> Data {
         try JSONEncoder().encode([
             day.air, day.rh,
             day.heat.flatMap { [$0.0, $0.1, $0.2] },
             day.targets.flatMap { [$0.0, $0.1, $0.2] },
+            day.outside.flatMap { [$0.0, $0.1, $0.2] },
         ])
     }
 
@@ -32,15 +33,17 @@ enum ReportCache {
             return Day(date, report)
         }
         let series = try JSONDecoder().decode([[Double]].self, from: data)
-        guard series.count == 4, series[0].count % 2 == 0, series[1].count % 2 == 0,
+        guard (4...5).contains(series.count), series[0].count % 2 == 0, series[1].count % 2 == 0,
             series[2].count % 3 == 0, series[3].count % 3 == 0
         else { throw invalid }
         var day = Day(date)
         day.air = series[0]
         day.rh = series[1]
-        func intervals(_ values: [Double]) throws -> [(Double, Double, Double)] {
+        func intervals(_ values: [Double], allowPoint: Bool = false) throws -> [(Double, Double, Double)] {
             try stride(from: 0, to: values.count, by: 3).map { i in
-                guard values[i] >= 0, values[i] < values[i + 1], values[i + 1] <= day.duration else {
+                guard values[i] >= 0, values[i] < values[i + 1] || (allowPoint && values[i] == values[i + 1]),
+                    values[i + 1] <= day.duration
+                else {
                     throw invalid
                 }
                 return (values[i], values[i + 1], values[i + 2])
@@ -48,6 +51,11 @@ enum ReportCache {
         }
         day.heat = try intervals(series[2])
         day.targets = try intervals(series[3])
+        day.legacyWeather = series.count == 4
+        if !day.legacyWeather {
+            guard series[4].count % 3 == 0 else { throw invalid }
+            day.outside = try intervals(series[4], allowPoint: true)
+        }
         return day
     }
 
@@ -98,7 +106,7 @@ enum ReportCache {
                 else { continue }
                 try autoreleasepool {
                     guard let date = dates.date(from: String(file.lastPathComponent.suffix(10))),
-                        let day = try? load(file, date)
+                        let day = try? load(file, date), !day.legacyWeather
                     else { return }
                     try save(day, to: file, modified: stamp)
                 }

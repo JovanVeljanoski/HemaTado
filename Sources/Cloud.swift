@@ -206,7 +206,13 @@ final class Cloud {
             zones = raw.filter { $0["type"] as? String == "HEATING" }.map { z in
                 [
                     "id": z["id"] as? Int ?? 0, "name": z["name"] as? String ?? "Room", "type": "HEATING",
-                    "devices": z.list("devices").compactMap {
+                    // Prefer the zone leader for measurements. Older caches retain cloud order.
+                    "devices": z.list("devices").sorted {
+                        func leader(_ d: JSON) -> Bool {
+                            (d["duties"] as? [String])?.contains("ZONE_LEADER") == true
+                        }
+                        return leader($0) && !leader($1)
+                    }.compactMap {
                         ($0["serialNo"] as? String).map { ["serialNo": $0] }
                     },
                 ]
@@ -243,7 +249,7 @@ final class Cloud {
             _ = try api(url, method: "DELETE")
         }
     }
-    func report(_ id: Int, _ d: Date, explicit: Bool) throws -> Day {
+    func report(_ id: Int, _ d: Date, explicit: Bool, outside: Bool) throws -> Day {
         let dateKey = dayKey(d)
         let key = "\(home)-\(id)-" + dateKey
         let file = ReportCache.directory.appendingPathComponent(key)
@@ -255,7 +261,9 @@ final class Cloud {
             Int64(Date().timeIntervalSince1970), Int64(end.timeIntervalSince1970),
             Int64(saved.timeIntervalSince1970), Int64(Self.budget().left), explicit ? 1 : 0) == 0
         {
-            if var cached = try? ReportCache.load(file, d) {
+            if var cached = try? ReportCache.load(file, d),
+                !(cached.legacyWeather && outside && explicit && Self.automaticAllowed)
+            {
                 cached.cached = saved < end && Date().timeIntervalSince(saved) > 900
                 return cached
             }
@@ -271,6 +279,7 @@ final class Cloud {
         } catch {
             if var cached = try? ReportCache.load(file, d) {
                 cached.cached = true
+                cached.needsLogin = error.localizedDescription.hasPrefix("Sign in")
                 return cached
             }
             throw error

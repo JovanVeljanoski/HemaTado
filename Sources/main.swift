@@ -27,8 +27,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     private var bridgeMessage = ""
     private var restoreButton: NSButton!
     private var cloudConnect: NSButton!
-    private var cloudNeedsLogin = false
+    private var cloudNeedsLogin = false {
+        didSet {
+            cloudConnect?.isHidden = !cloudNeedsLogin || preview
+            if resume != nil { updateResume() }
+        }
+    }
     var readback: Timer?
+    private var localRetry: Timer?
+    private var retryIndex = 0
+    private var retryLimit = 0
     var rooms = [Room](), index = 0, day = Date(), pending: Double?, busy = false, writing = false
     var deferred: Timer?, poll: Timer?, lastCheck = Date.distantPast
     var lastReport = Date.distantPast
@@ -98,9 +106,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         power.action = #selector(togglePower)
         power.setAccessibilityLabel("Room heating")
         view.addSubview(power)
-        resume = view.button("Resume schedule", nil, boxAt(329, 293, 144, 31), self, #selector(resumeSchedule))
-        resume.toolTip = "Clear the manual setting and follow this room’s tado° schedule."
-        hint = view.label("", boxAt(27, 300, 303, 22), font(12, .medium), muted)
+        resume = view.button(
+            "Resume schedule", nil, boxAt(320, 294, 153, 31), self, #selector(resumeSchedule), .white)
+        resume.image = NSImage(systemSymbolName: "arrow.counterclockwise", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .semibold))
+        resume.imagePosition = .imageLeading
+        resume.imageHugsTitle = true
+        resume.layer?.cornerRadius = 11
+        resume.layer?.borderWidth = 1
+        hint = view.label("", boxAt(27, 300, 279, 22), font(12, .medium), muted)
         _ = view.label("Daily climate", boxAt(27, 350, 174, 28), font(17, .semibold))
         back = view.button(
             "Previous day", "chevron.left", boxAt(271, 342, 34, 34), self, #selector(navigate(_:)))
@@ -109,6 +123,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         next.tag = 1
         dateLabel = view.label("", boxAt(303, 351, 142, 24), font(14, .medium), ink, .center)
         view.addSubview(chart)
+        chart.onLegacyWeather = { [weak self] in self?.history() }
         login = view.button("Connect to tado°", nil, boxAt(135, 300, 230, 46), self, #selector(signIn), ink)
         restoreButton = view.button(
             "Enter bridge code…", nil, boxAt(121, 389, 258, 36), self, #selector(enterCode), .white)
@@ -123,7 +138,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         NSApp.activate(ignoringOtherApps: true)
         if preview {
             rooms = [
-                Room(id: 1, name: "Living room", air: 21.4, rh: 48, target: 21.5, heating: true),
+                Room(id: 1, name: "Living room", air: 21.4, rh: 48, target: 21.5, manual: true, heating: true),
                 Room(id: 2, name: "Bedroom", air: 18.9, rh: 56, target: 19, heating: false),
             ]
             show()
@@ -137,6 +152,26 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         }
         #if SMOKE
             if preview {
+                precondition(chart.toggles.map { $0.state } == [.on, .on, .on, .off])
+                for b in chart.toggles {
+                    let before = b.state
+                    b.performClick(nil)
+                    precondition(b.state != before)
+                    b.performClick(nil)
+                    precondition(b.state == before)
+                }
+                for mask in 0..<16 {
+                    for b in chart.toggles {
+                        let visible = (mask & (1 << b.tag)) != 0
+                        if (b.state == .on) != visible { b.performClick(nil) }
+                        precondition((b.state == .on) == visible)
+                    }
+                    chart.pointer = 0.4
+                    let rep = chart.bitmapImageRepForCachingDisplay(in: chart.bounds)!
+                    chart.cacheDisplay(in: chart.bounds, to: rep)
+                }
+                chart.resetToggles()
+                print("All 16 graph selections, rendering and defaults passed")
                 var local = self.rooms
                 local[0].aid = 1
                 self.welcome(true)
@@ -154,6 +189,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 precondition(!self.writing && self.settings.info.stringValue == "Bridge unreachable.")
                 self.restored(local)
                 precondition(self.settings.info.stringValue.hasPrefix("Local connection verified"))
+                self.cloudNeedsLogin = true
+                precondition(!self.resume.isEnabled && self.plus.isEnabled && self.power.isEnabled)
+                self.cloudNeedsLogin = false
+                precondition(self.resume.isEnabled)
+                self.chart.day?.cached = true
+                self.updateDateLabel()
+                self.updateDateLabel()
+                precondition(self.dateLabel.stringValue == "Today · cached")
+                print("Local controls during cloud re-login and cached label passed")
                 self.rooms[0].aid = nil
                 self.show()
                 print("Pairing success and failure on welcome and settings passed")
@@ -184,6 +228,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         if preview && CommandLine.arguments.contains("--render") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                 self.capture(self.view, "window")
+                self.chart.toggles[3].performClick(nil)
+                self.chart.pointer = 0.32
+                self.capture(self.view, "outside")
+                self.chart.toggles[3].performClick(nil)
                 self.power.state = .off
                 self.togglePower()
                 self.capture(self.view, "off")
@@ -220,6 +268,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     }
     @objc func signIn() {
         guard !busy, !preview, !writing else { return }
+        cancelRetries()
         login.isEnabled = false
         restoreButton.isEnabled = false
         busy = true
@@ -270,6 +319,25 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     func nextTarget(_ room: Room) -> Double {
         preview ? previewTarget[room.id] ?? 20 : room.restore
     }
+    private func updateResume() {
+        // HAP exposes mode but does not tell us whether a schedule override exists.
+        resume.isEnabled =
+            !cloudNeedsLogin && room?.online == true && !stale && !busy && !writing && pending == nil
+            && (room?.aid != nil || room?.manual == true)
+        resume.toolTip =
+            cloudNeedsLogin
+            ? "Connect to tado° in Settings to resume the schedule."
+            : "Clear the manual setting and follow this room’s tado° schedule."
+        resume.layer?.backgroundColor = (resume.isEnabled ? sea : rule).cgColor
+        resume.layer?.borderColor = (resume.isEnabled ? sea : color(0xdcdad4)).cgColor
+        resume.contentTintColor = resume.isEnabled ? .white : muted
+        resume.attributedTitle = NSAttributedString(
+            string: "Resume schedule",
+            attributes: [
+                .font: font(13, .semibold),
+                .foregroundColor: resume.isEnabled ? NSColor.white : muted,
+            ])
+    }
     func show() {
         guard !view.welcome else { return }
         let r = room
@@ -289,14 +357,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         view.lit = demand == .heating
         activity.stringValue = r == nil ? "—" : demand.rawValue
         activity.textColor = view.lit ? color(0x107448) : muted
-        // HAP exposes mode but does not tell us whether a schedule override exists.
-        resume.isEnabled = live && enabled && pending == nil && (r?.aid != nil || r?.manual == true)
-        resume.attributedTitle = NSAttributedString(
-            string: "Resume schedule",
-            attributes: [
-                .font: font(13, .semibold),
-                .foregroundColor: resume.isEnabled ? sea : muted.withAlphaComponent(0.65),
-            ])
+        updateResume()
         refreshButton.isEnabled = !busy && !writing && pending == nil
         roomButton.title = (r?.name ?? "Rooms") + (rooms.count > 1 ? "  ⌄" : "")
         current.stringValue = temp(r?.air)
@@ -329,39 +390,57 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 "Low cloud quota · " + String(prefs.integer(forKey: "left"))
                 + " left. Refresh with ⌘R."
         }
-        dateLabel.stringValue = calendar.isDateInToday(day) ? "Today" : formatted(day, "d MMM yyyy")
+        updateDateLabel()
         next.isEnabled = !calendar.isDateInToday(day) && day < Date()
         back.isEnabled = r != nil
     }
+    private func updateDateLabel() {
+        let today = calendar.isDateInToday(day)
+        let cached = chart.day?.cached == true && chart.day?.start == calendar.startOfDay(for: day)
+        dateLabel.stringValue =
+            (today ? "Today" : formatted(day, cached ? "d MMM" : "d MMM yyyy")) + (cached ? " · cached" : "")
+        dateLabel.toolTip =
+            cached && chart.day?.needsLogin == true ? "Connect to tado° in Settings to refresh the chart." : nil
+    }
     func link(checking: Bool = false) throws -> Bridge {
-        guard let j = try bridgeSession ?? PairingStore.current.load(), let name = j["service"] as? String
+        if bridgeSession == nil { bridgeSession = try PairingStore.current.load() }
+        return try Self.verified(bridgeSession, checking: checking)
+    }
+    private static func verified(_ keys: JSON?, checking: Bool) throws -> Bridge {
+        guard let j = keys, let name = j["service"] as? String
         else {
             throw Problem("Pair the bridge first.")
         }
-        bridgeSession = j
         let b = try Bridge(name, connectTimeout: checking ? 5 : 1.5)
         do { try b.verify(j) } catch {
             throw Problem("The bridge could not verify this pairing. Check your home network.")
         }
         return b
     }
+    private struct Incomplete: LocalizedError {
+        let detail: String
+        var errorDescription: String? { detail }
+        init(_ text: String) { detail = text }
+    }
     func localRooms(checking: Bool = false) throws -> [Room] {
+        try Self.readRooms(link(checking: checking))
+    }
+    private static func readRooms(_ b: Bridge) throws -> [Room] {
         guard let zones = prefs.array(forKey: "rooms") as? [JSON], !zones.isEmpty else {
             throw Problem("Sign in to tado° once to load your rooms.")
         }
-        let b = try link(checking: checking)
         let list: [JSON]
         do { list = try b.snapshot() } catch {
-            throw Problem("Connected, but the bridge did not return room data. Retry on home Wi-Fi.")
+            throw Incomplete("Connected, but the bridge did not return room data. Retry on home Wi-Fi.")
         }
         let local = Bridge.match(list, Room.decode(zones, [:]))
         guard local.count == zones.count else {
-            throw Problem(
+            throw Incomplete(
                 "Bridge answered. Matched " + String(local.count) + " of " + String(zones.count)
-                    + " rooms. Check room names and devices.")
+                    + " rooms. Check the room names and devices.")
         }
         guard local.contains(where: { $0.online }) else {
-            throw Problem("Bridge answered, but all rooms are offline.")
+            throw Incomplete("Bridge answered, but all rooms are offline.")
         }
         return local
     }
@@ -380,7 +459,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 return found
             } catch {
                 let reason = error.localizedDescription
-                onMain { self.bridgeStatus(reason) }
+                let limit = error is Incomplete ? 6 : 1
+                onMain {
+                    self.bridgeStatus(reason)
+                    self.retryLimit = limit
+                }
             }
         }
         // The bridge may be out of range after wake or leaving home.
@@ -390,7 +473,71 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         }
         return try cloud.rooms()
     }
+    // A reachable bridge can briefly return incomplete readings. Retry only
+    // the local read, independently of the much slower cloud quota timer.
+    private func cancelRetries() {
+        localRetry?.invalidate()
+        localRetry = nil
+        retryToken = nil
+        retryIndex = 0
+        retryLimit = 0
+    }
+    private func retryBridge() {
+        let delays: [Double] = [3, 8, 15, 30, 60, 120]
+        guard !preview, !quitting, retryIndex < retryLimit, retryIndex < delays.count,
+            prefs.bool(forKey: "paired"), localRetry?.isValid != true,
+            window.occlusionState.contains(.visible) || settings.enabled != 0
+        else { return }
+        localRetry = Timer.scheduledTimer(withTimeInterval: delays[retryIndex], repeats: false) {
+            [weak self] _ in
+            guard let self, !self.quitting, prefs.bool(forKey: "paired"),
+                self.window.occlusionState.contains(.visible) || self.settings.enabled != 0
+            else { return }
+            self.localRetry = nil
+            guard !self.busy, !self.writing, self.pending == nil else {
+                self.retryBridge()
+                return
+            }
+            self.retryIndex += 1
+            let attempt = self.retryIndex
+            self.workerRetry(attempt)
+        }
+    }
+    private func workerRetry(_ attempt: Int) {
+        // Keep cloud controls responsive during discovery. Discard a result
+        // superseded by a command, sign-in or a newer refresh.
+        let token = UUID()
+        retryToken = token
+        // Retry reads have their own connection and immutable pairing data.
+        // Never access the device worker's mutable bridgeSession on this queue.
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let result = Result {
+                try Self.readRooms(Self.verified(PairingStore.current.load(), checking: false))
+            }
+            onMain {
+                guard self.retryToken == token, self.retryIndex == attempt, !self.quitting else { return }
+                self.retryToken = nil
+                if self.busy || self.writing || self.pending != nil {
+                    self.retryBridge()
+                    return
+                }
+                switch result {
+                case .success(let found):
+                    if self.view.welcome { self.welcome(false) }
+                    self.bridgeStatus("Local connection verified. Room readings are coming from your bridge.")
+                    self.displayRooms(found)
+                    if self.chart.day == nil && self.lastReport == .distantPast { self.history(false) }
+                case .failure(let error):
+                    if error is Incomplete { self.retryLimit = 6 }
+                    self.bridgeStatus(error.localizedDescription)
+                    self.retryBridge()
+                }
+            }
+        }
+    }
+    private var retryToken: UUID?
     private func displayRooms(_ result: [Room]) {
+        if result.first?.aid != nil { cancelRetries() }
         let chosen = room?.id ?? prefs.integer(forKey: "selected")
         index = result.firstIndex(where: { $0.id == chosen }) ?? 0
         rooms = result
@@ -405,6 +552,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     @objc func automatic() { update(false) }
     func update(_ explicit: Bool, readbackOnly: Bool = false) {
         guard !preview, !view.welcome, !busy, !writing, pending == nil else { return }
+        cancelRetries()
         if followingToday { day = Date() }
         if !explicit && !prefs.bool(forKey: "paired") && !Cloud.automaticAllowed {
             schedule()
@@ -417,6 +565,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 let result = try fetch(explicit: explicit)
                 onMain {
                     self.displayRooms(result)
+                    self.retryBridge()
                     if !readbackOnly && (explicit || self.window.occlusionState.contains(.visible))
                         && (self.chart.day == nil || calendar.isDateInToday(self.day))
                     {
@@ -429,6 +578,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 onMain {
                     self.busy = false
                     self.stale = true
+                    self.retryBridge()
                     self.show()
                     self.hint.stringValue = error.localizedDescription
                     self.hint.toolTip = error.localizedDescription
@@ -522,6 +672,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             finishQuit()
             return
         }
+        cancelRetries()
         readback?.invalidate()
         writing = true
         show()
@@ -552,9 +703,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             } catch {
                 onMain {
                     self.writing = false
-                    self.stale = true
+                    let signIn = error.localizedDescription.hasPrefix("Sign in")
+                    if signIn { self.cloudNeedsLogin = true }
+                    self.stale = !signIn || r.aid == nil
                     self.show()
-                    self.hint.stringValue = "Change unconfirmed. Refresh to check."
+                    self.hint.stringValue =
+                        signIn ? "Connect to tado° in Settings." : "Change unconfirmed. Refresh to check."
                     self.hint.toolTip = error.localizedDescription
                     self.finishQuit(error.localizedDescription)
                 }
@@ -594,6 +748,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         guard let r = room else { return }
         revision += 1
         let ticket = revision
+        let outside = chart.outsideEnabled
         let date = day
         if preview {
             var sample = Day(day)
@@ -601,6 +756,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 let x = Double(i)
                 sample.air += [x * 900, 20.2 - 0.8 * sin(x / 8) + 0.15 * cos(x / 3) + x / 105]
                 sample.rh += [x * 900, 49.5 + 3 * cos(x / 9) + 0.9 * sin(x / 3)]
+            }
+            for i in 0..<47 {
+                sample.outside.append(
+                    (Double(i) * 1800, Double(i + 1) * 1800, 9.5 - 3.2 * cos(Double(i - 6) / 7.5)))
             }
             sample.heat = [(20300, 25200, 0.66), (27300, 35100, 1), (66800, 72100, 0.66)]
             chart.day = sample
@@ -610,19 +769,21 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             chart.day = nil
         }
         chart.identifier = NSUserInterfaceItemIdentifier(String(r.id))
+        updateDateLabel()
         chart.message = "Loading…"
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [self] in
             guard ticket == revision else { return }
             reports.async {
                 do {
                     guard DispatchQueue.main.sync(execute: { self.revision == ticket }) else { return }
-                    let d = try self.cloud.report(r.id, date, explicit: explicit)
+                    let d = try self.cloud.report(r.id, date, explicit: explicit, outside: outside)
                     onMain {
                         if ticket == self.revision {
                             self.chart.message = "No readings for this day."
                             self.chart.day = d
                             self.lastReport = Date()
-                            if d.cached { self.dateLabel.stringValue += " · cached" }
+                            if d.needsLogin { self.cloudNeedsLogin = true }
+                            self.updateDateLabel()
                         }
                     }
                 } catch {
@@ -696,6 +857,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     }
     @objc func enterCode() {
         guard !preview, !writing, !busy else { return }
+        cancelRetries()
         let alert = NSAlert()
         alert.messageText = "Enter bridge code"
         alert.informativeText =
@@ -771,6 +933,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             enterCode()
             return
         }
+        cancelRetries()
         let alert = NSAlert()
         alert.messageText = "Unpair the local bridge?"
         alert.informativeText = "Local control will stop. You can still use the cloud."
@@ -816,6 +979,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             alert.addButton(withTitle: "Forget and Sign Out").hasDestructiveAction = true
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
+        cancelRetries()
         poll?.invalidate()
         revision += 1
         busy = true
@@ -848,6 +1012,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                     self.followingToday = true
                     self.day = Date()
                     self.chart.day = nil
+                    self.chart.resetToggles()
                     self.loginStatus.stringValue = ""
                     self.welcome(true)
                 }
@@ -880,7 +1045,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             poll?.tolerance = 10
         }
     }
-    func windowDidChangeOcclusionState(_ notification: Notification) { if gear != nil { schedule() } }
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        if gear != nil {
+            schedule()
+            if !busy && retryToken == nil { retryBridge() }
+        }
+    }
     @objc func wake() {
         if followingToday { day = Date() }
         if settings.enabled != 0 || window.occlusionState.contains(.visible) {

@@ -83,6 +83,7 @@ struct Room {
     }
     var serials = [String]()
     var aid: Int?
+    var members = [Int]()
     var minT = 5.0, maxT = 25.0
     static func decode(_ zones: [JSON], _ snapshot: JSON) -> [Room] {
         zones.compactMap { z in
@@ -110,7 +111,10 @@ struct Day {
         else { return nil }
         return result
     }
-    var cached = false
+    var cached = false, needsLogin = false
+    var legacyWeather = false
+    // Seconds since local midnight, end time, degrees Celsius. Slots are single points.
+    var outside = [(Double, Double, Double)]()
     var start: Date
     var duration: Double
     var air = [Double](), rh = [Double](), heat = [(Double, Double, Double)](),
@@ -136,6 +140,35 @@ struct Day {
                 ]
             }
         }
+        let weather = report.sub("weather")
+        func degrees(_ value: JSON) -> Double? {
+            guard let t = number(value.sub("temperature")["celsius"]), (-90...65).contains(t) else {
+                return nil
+            }
+            return t
+        }
+        for item in weather.sub("condition").list("dataIntervals") {
+            guard let a = timestamp(item["from"]), let b = timestamp(item["to"]),
+                let t = degrees(item.sub("value"))
+            else { continue }
+            let x = max(0, a.timeIntervalSince(start))
+            let y = min(duration, b.timeIntervalSince(start))
+            if x < y { outside.append((x, y, t)) }
+        }
+        // Some reports only give weather for a handful of local clock times.
+        let cal = calendar
+        for (time, raw) in weather.sub("slots").sub("slots") {
+            let parts = time.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2, let h = Int(parts[0]), let m = Int(parts[1]),
+                (0..<24).contains(h), (0..<60).contains(m), let slot = raw as? JSON,
+                let t = degrees(slot),
+                let d = cal.date(bySettingHour: h, minute: m, second: 0, of: start, matchingPolicy: .strict)
+            else { continue }
+            let x = d.timeIntervalSince(start)
+            guard x >= 0, x < duration, !outside.contains(where: { $0.0 <= x && x < $0.1 }) else { continue }
+            outside.append((x, x, t))
+        }
+        outside.sort { $0.0 < $1.0 }
         for name in ["callForHeat", "settings"] {
             for p in report.sub(name).list("dataIntervals") {
                 guard let a = timestamp(p["from"]), let b = timestamp(p["to"]) else { continue }

@@ -1,4 +1,4 @@
-HemaTado 0.2.5
+HemaTado 0.3.0
 Independent Mac app for tado° V3 and V3+ heating rooms.
 
 Requirements
@@ -15,5 +15,7 @@ Using the app
 Choose a room by clicking its name. A green light means that room is requesting heat. Idle means heating is enabled but the room is not calling for heat. Off disables room heating. A gray light with Unknown or Offline means a current reading is unavailable. The light reflects the latest reading and is not a boiler sensor.
 
 The room switch remembers the target when you turn heating off in HemaTado. While off, + and − adjust the next target without starting the heat. It defaults to 20°C if there's no saved target. Local changes follow your bridge’s manual duration. Cloud switch changes stay in force until canceled. Cloud temperature adjustments last until the next schedule block. Resume schedule uses the cloud to remove the override.
+
+Click any label below Daily climate to show or hide that part of the graph. Your choices are saved. Outside temperature starts off and uses weather readings from the tado° daily report when available. Hover over the chart to see values at a specific time.
 
 Use ⌘R to refresh. Alerts are disabled by default and run only while the app is open and the Mac is awake. Closing the window or pressing ⌘Q quits. This is not a safety monitor.

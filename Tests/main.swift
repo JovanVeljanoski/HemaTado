@@ -69,8 +69,17 @@ do {
     let target: JSON = [
         "from": first, "to": second, "value": ["temperature": ["celsius": 21.5], "mode": extra] as JSON,
     ]
+    let weatherInterval: JSON = [
+        "from": first, "to": second, "value": ["temperature": ["celsius": -2.5], "state": extra] as JSON,
+    ]
+    let weather: JSON = [
+        "condition": ["dataIntervals": [weatherInterval]],
+        "slots": [
+            "slots": ["04:00": ["temperature": ["celsius": 1.0]], "25:85": ["temperature": ["celsius": 1.0]]]
+        ],
+    ]
     let report: JSON = [
-        "stripes": ["presence": "AWAY"], "weather": extra, "measuredData": measured,
+        "stripes": ["presence": "AWAY"], "weather": weather, "measuredData": measured,
         "settings": ["dataIntervals": [target]], "callForHeat": ["dataIntervals": [heat]],
     ]
     let source = try bytes(report)
@@ -90,6 +99,12 @@ do {
     precondition(oldAttrs[.modificationDate] as? Date == stamp)
     let fresh = charts.appendingPathComponent("123-4-2026-03-31")
     try ReportCache.save(Day(timestamp(first)!, report), to: fresh)
+    let legacy = charts.appendingPathComponent("123-4-2026-03-28")
+    let prior = try JSONDecoder().decode([[Double]].self, from: Data(contentsOf: fresh))
+    try JSONEncoder().encode(Array(prior.prefix(4))).write(to: legacy)
+    try ReportCache.migrate(in: charts)
+    let oldDay = try ReportCache.load(legacy, timestamp(first)!)
+    precondition(oldDay.legacyWeather && oldDay.air.count == 2 && oldDay.outside.isEmpty)
     for cached in [file, fresh] {
         let data = try Data(contentsOf: cached)
         let text = String(decoding: data, as: UTF8.self)
@@ -102,6 +117,9 @@ do {
         precondition(
             chart.heat.count == 1 && chart.targets.count == 1 && chart.heat[0] == original.heat[0]
                 && chart.targets[0] == original.targets[0])
+        precondition(!chart.legacyWeather && chart.outside.count == original.outside.count)
+        precondition(chart.outside.contains { $0.2 == -2.5 && $0.1 > $0.0 })
+        precondition(chart.outside.allSatisfy { $0.0 >= 0 && $0.1 <= chart.duration })
         let attrs = try fm.attributesOfItem(atPath: cached.path)
         precondition(attrs[.posixPermissions] as? Int == 0o600)
     }
@@ -123,8 +141,37 @@ do {
             JSONSerialization.jsonObject(with: data("zones")) as! [JSON], object(data("zone.states")))
         let day = try Day(Date(), object(data("zone.dayReport")))
         precondition(rooms.first?.air == 23.27 && day.air.count >= 2 && day.rh[1] > 37 && day.rh[1] < 38)
-        print("Cloud fixtures OK")
+        let report = try object(data("zone.dayReport"))
+        let weather = Day(timestamp("2023-01-20T12:00:00Z")!, report)
+        precondition(weather.outside.contains { $0.2 == -1.72 && $0.0 == $0.1 })
+        print("Cloud fixtures including outdoor slots OK")
     }
+    // Distinct thermostats in a single zone, as advertised by a V3 bridge.
+    func valve(_ id: Int, _ serial: String, _ target: Double = 20, heat: Int = 0) -> JSON {
+        let c: [JSON] = [
+            ["type": "23", "value": "Valve"], ["type": "11", "value": 18.0 + Double(id)],
+            ["type": "10", "value": 40 + id], ["type": "35", "value": target],
+            ["type": "33", "value": 1], ["type": "F", "value": heat],
+        ]
+        let services: [JSON] = [
+            ["type": "3E", "characteristics": [["type": "30", "value": serial]]],
+            ["type": "4A", "characteristics": c],
+        ]
+        return ["aid": id, "services": services]
+    }
+    let multi = Room(id: 5, name: "Study", air: nil, rh: nil, target: nil, serials: ["B", "a", "c"])
+    let group = [valve(2, "A"), valve(3, "B"), valve(4, "C", heat: 1)]
+    let zone = Bridge.match(group, [multi]).first!
+    precondition(
+        zone.aid == 3 && zone.members == [3, 2, 4] && zone.air == 21 && zone.rh == 43 && zone.demand == .heating
+    )
+    precondition(Bridge.match(group.reversed(), [multi]).first?.aid == zone.aid)
+    precondition(Bridge.match(group + [valve(5, "C")], [multi]).isEmpty)
+    precondition(Bridge.match([valve(2, "A"), valve(3, "B", 21)], [multi]).isEmpty)
+    var overlap = multi
+    overlap.serials = ["C"]
+    precondition(Bridge.match(group, [multi, overlap]).isEmpty)
+    print("Grouped serials, stable selection, conflicts and duplicate rejection passed")
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = PairingStore(folder: folder)
@@ -193,6 +240,15 @@ do {
     }
     let dry = Bridge.match(noHumidity, [sample])
     precondition(dry.count == 1 && dry[0].air == 20.5 && dry[0].rh == nil)
+    var changedGroup = r
+    changedGroup.members.append(99)
+    do {
+        try b.set(changedGroup, .temperature(21.5))
+        fatalError("Changed membership should block writes")
+    } catch is Problem {}
+    let unchanged = try Bridge.match(b.snapshot(), [sample])
+    precondition(unchanged.first?.target == r.target)
+    print("Changed group rejected before writing passed")
     try b.set(r, .temperature(22.5))
     let updated = try Bridge.match(b.snapshot(), [sample])
     precondition(updated.first?.target == 22.5)
