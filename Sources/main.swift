@@ -38,11 +38,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     var followingToday = true
     func applicationDidFinishLaunching(_ notification: Notification) {
         prefs.register(defaults: ["left": 100])
-        if !preview && !prefs.bool(forKey: "chartCacheOnly") {
+        if !preview && !prefs.bool(forKey: "numericChartCache") {
             reports.async {
                 do {
                     try ReportCache.migrate(in: ReportCache.directory)
-                    prefs.set(true, forKey: "chartCacheOnly")
+                    prefs.set(true, forKey: "numericChartCache")
                 } catch { /* Retry on the next launch without interrupting room readings. */  }
             }
         }
@@ -309,7 +309,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             ? "Updating…"
             : (preview
                 ? "Preview"
-                : (r == nil ? "" : (r?.aid != nil ? "Local" : "Cloud") + " · " + formatted(lastCheck, "HH:mm")))
+                : (r == nil
+                    ? "" : (r?.aid != nil ? "Local" : "Cloud") + " · " + formatted(lastCheck, "HH:mm")))
         hint.toolTip = nil
         hint.stringValue =
             writing
@@ -323,7 +324,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             hint.stringValue = "Adjust the target, then switch on."
         }
         if r == nil { hint.stringValue = busy ? "Getting your rooms…" : "Refresh to connect." }
-        if r != nil && prefs.integer(forKey: "left") <= 12 && !busy && !writing {
+        if r != nil && r?.aid == nil && !Cloud.automaticAllowed && !busy && !writing {
             hint.stringValue =
                 "Low cloud quota · " + String(prefs.integer(forKey: "left"))
                 + " left. Refresh with ⌘R."
@@ -369,7 +370,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         if let info = settings.info { info.stringValue = message }
         if view.welcome { loginStatus.stringValue = message }
     }
-    func fetch() throws -> [Room] {
+    func fetch(explicit: Bool) throws -> [Room] {
         if prefs.bool(forKey: "paired") {
             do {
                 let found = try localRooms()
@@ -381,6 +382,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 let reason = error.localizedDescription
                 onMain { self.bridgeStatus(reason) }
             }
+        }
+        // The bridge may be out of range after wake or leaving home.
+        // Automatic fallback must still respect the cloud reserve.
+        guard explicit || Cloud.automaticAllowed else {
+            throw Problem("Low cloud quota. Refresh manually with ⌘R.")
         }
         return try cloud.rooms()
     }
@@ -400,16 +406,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     func update(_ explicit: Bool, readbackOnly: Bool = false) {
         guard !preview, !view.welcome, !busy, !writing, pending == nil else { return }
         if followingToday { day = Date() }
-        if !explicit && prefs.integer(forKey: "left") <= 12 && !prefs.bool(forKey: "paired")
-            && ((prefs.object(forKey: "reset") as? Date)?.timeIntervalSinceNow ?? 1) > 0
-        {
+        if !explicit && !prefs.bool(forKey: "paired") && !Cloud.automaticAllowed {
+            schedule()
             return
         }
         busy = true
         show()
         worker.async { [self] in
             do {
-                let result = try fetch()
+                let result = try fetch(explicit: explicit)
                 onMain {
                     self.displayRooms(result)
                     if !readbackOnly && (explicit || self.window.occlusionState.contains(.visible))
@@ -428,7 +433,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                     self.hint.stringValue = error.localizedDescription
                     self.hint.toolTip = error.localizedDescription
                     self.schedule()
-                    if error.localizedDescription.hasPrefix("Sign in") {
+                    if error.localizedDescription.hasPrefix("Sign in") && (explicit || self.rooms.isEmpty) {
                         self.welcome(true)
                         self.cloudNeedsLogin = true
                         self.loginStatus.stringValue =
@@ -578,7 +583,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     @objc func navigate(_ sender: NSButton) {
-        if let d = calendar.date(byAdding: .day, value: sender.tag, to: day), d <= Date() {
+        if let d = Day.adjacent(day, by: sender.tag) {
             day = d
             followingToday = calendar.isDateInToday(d)
             show()
@@ -797,9 +802,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         }
     }
     @objc func signOut() {
-        guard !preview, !busy, !writing, !prefs.bool(forKey: "paired") else {
+        guard !preview, !busy, !writing else {
             settings.info.stringValue = "Finish updating first."
             return
+        }
+        let paired = prefs.bool(forKey: "paired")
+        if paired {
+            let alert = NSAlert()
+            alert.messageText = "Sign out and forget the bridge on this Mac?"
+            alert.informativeText =
+                "This deletes your local bridge key. The bridge will remain paired and may require a HomeKit reset to use again. If you’re at home, cancel and use Unpair bridge first."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Forget and Sign Out").hasDestructiveAction = true
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
         poll?.invalidate()
         revision += 1
@@ -814,10 +829,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 if FileManager.default.fileExists(atPath: dir.path) {
                     try FileManager.default.removeItem(at: dir)
                 }
+                if paired {
+                    try PairingStore.current.remove()
+                    self.bridgeSession = nil
+                }
                 prefs.removePersistentDomain(forName: "org.hematado.mac")
                 onMain {
                     self.busy = false
                     self.rooms = []
+                    self.reconnecting = false
+                    self.cloudNeedsLogin = false
+                    self.bridgeMessage = ""
+                    self.lastReport = .distantPast
+                    UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+                    UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
                     self.active = [:]
                     self.settings.reset()
                     self.followingToday = true
@@ -829,19 +854,25 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             } catch {
                 onMain {
                     self.busy = false
+                    self.show()
+                    self.schedule()
                     self.hint.stringValue = error.localizedDescription
                 }
             }
         }
     }
+    private func pollDelay(visible: Bool) -> TimeInterval {
+        guard visible || settings.enabled != 0 else { return 0 }
+        let budget = Cloud.budget()
+        let interval = ht_interval(
+            room?.aid == nil ? 0 : 1, settings.enabled, visible ? 1 : 0,
+            Int64(budget.left), Int64(max(1, budget.reset)))
+        return interval == 0 ? ceil(budget.reset) + 1 : Double(interval)
+    }
     func schedule() {
         poll?.invalidate()
         guard !preview, !view.welcome else { return }
-        let reset = (prefs.object(forKey: "reset") as? Date)?.timeIntervalSinceNow ?? 86400
-        let left = reset < 0 ? 100 : prefs.integer(forKey: "left")
-        let delay = ht_interval(
-            room?.aid == nil ? 0 : 1, settings.enabled, window.occlusionState.contains(.visible) ? 1 : 0,
-            Int64(left), Int64(max(1, reset)))
+        let delay = pollDelay(visible: window.occlusionState.contains(.visible))
         if delay > 0 {
             poll = Timer.scheduledTimer(
                 timeInterval: Double(delay), target: self, selector: #selector(automatic), userInfo: nil,
@@ -852,10 +883,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     func windowDidChangeOcclusionState(_ notification: Notification) { if gear != nil { schedule() } }
     @objc func wake() {
         if followingToday { day = Date() }
-        if settings.enabled != 0 || window.isVisible { automatic() }
+        if settings.enabled != 0 || window.occlusionState.contains(.visible) {
+            if Date().timeIntervalSince(lastCheck) >= pollDelay(visible: true) || prefs.bool(forKey: "paired") {
+                automatic()
+            }
+        }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        if gear != nil && Date().timeIntervalSince(lastCheck) > 300 && !rooms.isEmpty { automatic() }
+        guard gear != nil, !preview, !rooms.isEmpty else { return }
+        if stale || Date().timeIntervalSince(lastCheck) >= pollDelay(visible: true) { automatic() }
     }
     func alerts() {
         let flags = settings.enabled

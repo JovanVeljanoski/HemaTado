@@ -22,7 +22,7 @@ mkdir -p "$app"/{MacOS,Resources}
 cp Info.plist "$app/"
 cp .tools/BigInt-5.7.0/LICENSE* "$app/Resources/BigInt.txt"
 cp .tools/LICENSE "$app/Resources/Blood.txt"
-swiftc "${flags[@]}" -I build -import-objc-header build/engine.h Sources/*.swift build/libengine.a build/BigInt.o -Xlinker -dead_strip -o "$app/MacOS/HemaTado"
+swiftc "${flags[@]}" -I build -import-objc-header build/engine.h Sources/*.swift build/libengine.a build/BigInt.o -Xlinker -dead_strip -Xlinker -no_exported_symbols -o "$app/MacOS/HemaTado"
 strip -x "$app/MacOS/HemaTado"
 bash icon.sh
 codesign --force --sign - HemaTado.app

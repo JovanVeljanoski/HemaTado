@@ -124,7 +124,10 @@ final class Settings: Surface {
     var settingsChanged: (() -> Void)?
     var enabled: Int64 { Int64(prefs.integer(forKey: "alarms")) }
     var limits: [Int64] {
-        (prefs.array(forKey: "limits") as? [NSNumber])?.map { $0.int64Value } ?? [180, 250, 350, 650]
+        guard let numbers = prefs.array(forKey: "limits") as? [NSNumber], numbers.count == 4 else {
+            return [180, 250, 350, 650]
+        }
+        return numbers.map { $0.int64Value }
     }
     func setup(_ app: App) {
         _ = label("Alerts", boxAt(26, 15, 200, 30), font(22, .bold))
@@ -182,7 +185,7 @@ final class Settings: Surface {
         pairButton.title = paired ? (bridgeUnavailable ? "Enter code…" : "Unpair bridge") : "Pair bridge…"
         pairButton.attributedTitle = NSAttributedString(
             string: pairButton.title, attributes: [.font: font(14, .semibold), .foregroundColor: ink])
-        logout.isEnabled = !paired && !preview
+        logout.isEnabled = !preview
         pairButton.isEnabled = !preview
     }
     @objc func changed(_ sender: NSControl) {

@@ -1,10 +1,60 @@
 import AppKit
 import Foundation
 
-// All account and device operations run on a single worker, never on the UI thread.
+// Authentication and room requests carry credentials. A redirect must never
+// replay a token form or a thermostat command at another destination.
+private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+}
+
+// Readings and reports use separate background queues. Serialize token rotation.
 final class Cloud {
     let client = "1bb50063-6b0c-4d11-bd99-387f4a91cc46"
-    static let session = URLSession(configuration: .ephemeral)
+    static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = 25
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+    // The tado° header can omit the refill time or list it before the balance.
+    // In the absence of a refill time, retry a low balance once after a day.
+    static func recordBudget(_ header: String, in defaults: UserDefaults = prefs, now: Date = Date()) {
+        var balance: Int?
+        var seconds: Int?
+        for field in header.split(separator: ";") {
+            let pair = field.trimmingCharacters(in: .whitespaces).split(separator: "=")
+            guard pair.count == 2, let value = Int(pair[1]), value >= 0 else { continue }
+            if pair[0] == "r" { balance = value }
+            if pair[0] == "t" { seconds = value }
+        }
+        guard let balance else { return }
+        let prior = defaults.object(forKey: "reset") as? Date
+        if let seconds {
+            defaults.set(now.addingTimeInterval(Double(min(seconds, 86400))), forKey: "reset")
+        } else if (prior ?? .distantPast) <= now {
+            defaults.set(now.addingTimeInterval(86400), forKey: "reset")
+        }
+        defaults.set(balance, forKey: "left")
+    }
+    static func budget(in defaults: UserDefaults = prefs, now: Date = Date()) -> (left: Int, reset: Double) {
+        let left = defaults.integer(forKey: "left")
+        if let reset = defaults.object(forKey: "reset") as? Date {
+            if reset <= now { return (100, 86400) }
+            return (left, min(86400, reset.timeIntervalSince(now)))
+        }
+        if left <= 12 { defaults.set(now.addingTimeInterval(86400), forKey: "reset") }
+        return (left, 86400)
+    }
+    static var automaticAllowed: Bool { budget().left > 12 }
     private let rotation = NSLock()
     var home: Int { prefs.integer(forKey: "home") }
     var path: String { "/homes/\(home)" }
@@ -12,28 +62,20 @@ final class Cloud {
         let signal = DispatchSemaphore(value: 0)
         final class Response: @unchecked Sendable { var data = Data(), status = 0 }
         let result = Response()
-        Self.session.dataTask(with: req) { data, resp, _ in
+        let task = Self.session.dataTask(with: req) { data, resp, _ in
             if let http = resp as? HTTPURLResponse {
                 result.status = http.statusCode
                 result.data = data ?? Data()
-                if let rate = http.value(forHTTPHeaderField: "ratelimit") {
-                    for field in rate.components(separatedBy: ";") {
-                        let pair = field.trimmingCharacters(in: .whitespaces).split(separator: "=")
-                        if pair.count == 2, let n = Int(pair[1]) {
-                            if pair[0] == "r" {
-                                prefs.set(n, forKey: "left")
-                                if n > 0 { prefs.removeObject(forKey: "reset") }
-                            }
-                            if pair[0] == "t" {
-                                prefs.set(Date().addingTimeInterval(Double(n)), forKey: "reset")
-                            }
-                        }
-                    }
-                }
+                if let rate = http.value(forHTTPHeaderField: "ratelimit") { Self.recordBudget(rate) }
             }
             signal.signal()
-        }.resume()
-        signal.wait()
+        }
+        task.resume()
+        guard signal.wait(timeout: .now() + 26) == .success else {
+            task.cancel()
+            throw Problem("Connection timed out.")
+        }
+        if (300...399).contains(result.status) { throw Problem("Unexpected redirect from tado°.") }
         if result.status == 0 { throw Problem("Connection failed. Check your network and retry.") }
         return (result.status, result.data)
     }
@@ -46,13 +88,20 @@ final class Cloud {
             (fields.merging(["client_id": client]) { $1 }).map {
                 $0.key + "=" + ($0.value.addingPercentEncoding(withAllowedCharacters: safe) ?? "")
             }.joined(separator: "&").utf8)
-        return try object(request(q).1)
+        let (status, data) = try request(q)
+        guard status == 200 || status == 400 else {
+            throw Problem("tado° sign-in unavailable. Try again shortly.")
+        }
+        return try object(data)
     }
     func store(_ j: JSON, old: String? = nil) throws -> String {
         guard let token = j["access_token"] as? String, let refresh = j["refresh_token"] as? String ?? old
         else {
-            if j["error"] as? String == "invalid_grant" { try Vault.save("cloud", nil) }
-            throw Problem("Sign in to tado° again.")
+            if j["error"] as? String == "invalid_grant" {
+                if old != nil { try Vault.save("cloud", nil) }
+                throw Problem("Sign in to tado° again.")
+            }
+            throw Problem("tado° could not renew the session. Try refreshing shortly.")
         }
         let saved: JSON = [
             "access": token, "refresh": refresh,
@@ -79,22 +128,26 @@ final class Cloud {
     func login(_ show: @escaping (String) -> Void) throws {
         let j = try oauth("device_authorize", ["scope": "offline_access"])
         guard let code = j["device_code"] as? String, let text = j["verification_uri_complete"] as? String,
-            let url = URL(string: text), url.scheme == "https", url.host == "login.tado.com"
+            let url = URL(string: text), url.scheme == "https", url.host == "login.tado.com", url.user == nil,
+            url.password == nil, (url.port ?? 443) == 443
         else { throw Problem("Couldn’t start tado° sign-in.") }
         DispatchQueue.main.async {
             show(j["user_code"] as? String ?? "")
             NSWorkspace.shared.open(url)
         }
-        var wait = max(3, number(j["interval"]) ?? 5)
-        let expires = Date().addingTimeInterval(number(j["expires_in"]) ?? 300)
+        var wait = min(60, max(3, number(j["interval"]) ?? 5))
+        let expires = Date().addingTimeInterval(min(900, number(j["expires_in"]) ?? 300))
         while Date() < expires {
-            Thread.sleep(forTimeInterval: wait)
+            Thread.sleep(forTimeInterval: min(wait, max(0, expires.timeIntervalSinceNow)))
+            guard Date() < expires else { break }
             let r = try oauth(
                 "token", ["grant_type": "urn:ietf:params:oauth:grant-type:device_code", "device_code": code])
             switch r["error"] as? String {
             case "authorization_pending": continue
             case "slow_down": wait += 5
             case nil:
+                rotation.lock()
+                defer { rotation.unlock() }
                 _ = try store(r)
                 return
             default: throw Problem("Sign-in was declined or expired. Try again.")
@@ -142,7 +195,7 @@ final class Cloud {
             let me = try object(api("/me"))
             guard let id = me.list("homes").first?["id"] as? Int else { throw Problem("No tado° home found.") }
             let meta = try object(api("/homes/\(id)"))
-            prefs.set(meta["dateTimeZone"], forKey: "timezone")
+            prefs.set(meta["dateTimeZone"] as? String, forKey: "timezone")
             prefs.set(id, forKey: "home")
         }
         var zones = prefs.array(forKey: "rooms") as? [JSON] ?? []
@@ -191,7 +244,8 @@ final class Cloud {
         }
     }
     func report(_ id: Int, _ d: Date, explicit: Bool) throws -> Day {
-        let key = "\(home)-\(id)-" + dayKey(d)
+        let dateKey = dayKey(d)
+        let key = "\(home)-\(id)-" + dateKey
         let file = ReportCache.directory.appendingPathComponent(key)
         let saved =
             (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
@@ -199,24 +253,23 @@ final class Cloud {
         let end = calendar.dateInterval(of: .day, for: d)!.end
         if ht_report(
             Int64(Date().timeIntervalSince1970), Int64(end.timeIntervalSince1970),
-            Int64(saved.timeIntervalSince1970), Int64(prefs.integer(forKey: "left")), explicit ? 1 : 0) == 0
+            Int64(saved.timeIntervalSince1970), Int64(Self.budget().left), explicit ? 1 : 0) == 0
         {
-            if let data = try? Data(contentsOf: file), let j = try? object(data) {
-                var cached = Day(d, j)
+            if var cached = try? ReportCache.load(file, d) {
                 cached.cached = saved < end && Date().timeIntervalSince(saved) > 900
                 return cached
             }
             if !explicit { throw Problem("Saving requests for controls. Use Refresh to load.") }
         }
         do {
-            let data = try api(path + "/zones/\(id)/dayReport?date=" + dayKey(d))
+            let data = try api(path + "/zones/\(id)/dayReport?date=" + dateKey)
             let j = try object(data)
             guard j["measuredData"] is JSON else { throw Problem("No daily measurements available.") }
-            try? ReportCache.save(j, to: file)
-            return Day(d, j)
+            let day = Day(d, j)
+            try? ReportCache.save(day, to: file)
+            return day
         } catch {
-            if let data = try? Data(contentsOf: file), let j = try? object(data) {
-                var cached = Day(d, j)
+            if var cached = try? ReportCache.load(file, d) {
                 cached.cached = true
                 return cached
             }

@@ -9,6 +9,46 @@ do {
         } catch { print(error.localizedDescription) }
         exit(0)
     }
+    let now = Date()
+    let testDomain = "org.hematado.tests." + UUID().uuidString
+    let testPrefs = UserDefaults(suiteName: testDomain)!
+    defer { testPrefs.removePersistentDomain(forName: testDomain) }
+    for header in ["perday;r=8;t=60", "perday;t=60;r=8"] {
+        Cloud.recordBudget(header, in: testPrefs, now: now)
+        let budget = Cloud.budget(in: testPrefs, now: now)
+        precondition(budget.left == 8 && budget.reset == 60)
+        precondition(Cloud.budget(in: testPrefs, now: now.addingTimeInterval(61)).left > 12)
+    }
+    Cloud.recordBudget("perday;r=10", in: testPrefs, now: now.addingTimeInterval(100))
+    precondition(Cloud.budget(in: testPrefs, now: now.addingTimeInterval(101)).left == 10)
+    precondition(Cloud.budget(in: testPrefs, now: now.addingTimeInterval(86600)).left > 12)
+    var testCalendar = Calendar(identifier: .gregorian)
+    testCalendar.timeZone = TimeZone(identifier: "Europe/Amsterdam")!
+    let yesterday = timestamp("2026-03-28T19:00:00Z")!
+    let morning = timestamp("2026-03-29T06:00:00Z")!
+    precondition(
+        Day.adjacent(yesterday, by: 1, today: morning, cal: testCalendar)
+            == testCalendar.startOfDay(for: morning))
+    precondition(Day.adjacent(morning, by: 1, today: morning, cal: testCalendar) == nil)
+    print("Quota order, refill and overnight chart navigation passed")
+    let config = Cloud.session.configuration
+    precondition(
+        config.urlCache == nil && config.httpCookieStorage == nil && config.urlCredentialStorage == nil)
+    precondition(!config.httpShouldSetCookies && config.timeoutIntervalForResource == 25)
+    let testURL = URL(string: "https://example.invalid/")!
+    let testTask = Cloud.session.dataTask(with: testURL)
+    let redirect = HTTPURLResponse(url: testURL, statusCode: 307, httpVersion: nil, headerFields: nil)!
+    let decision = DispatchSemaphore(value: 0)
+    (Cloud.session.delegate as? URLSessionTaskDelegate)?.urlSession?(
+        Cloud.session, task: testTask,
+        willPerformHTTPRedirection: redirect, newRequest: URLRequest(url: testURL)
+    ) { request in
+        precondition(request == nil)
+        decision.signal()
+    }
+    precondition(decision.wait(timeout: .now() + 1) == .success)
+    testTask.cancel()
+    print("Cloud reserve, ephemeral session settings and redirect refusal passed")
     let charts = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let fm = FileManager.default
     try fm.createDirectory(at: charts, withIntermediateDirectories: false)
@@ -42,18 +82,20 @@ do {
     let symlink = charts.appendingPathComponent("123-4-2026-03-30")
     try fm.createSymbolicLink(at: symlink, withDestinationURL: other)
     try ReportCache.migrate(in: charts)
+    precondition((try? ReportCache.load(symlink, timestamp(first)!)) == nil)
+    try ReportCache.migrate(in: charts)
     let untouched = try Data(contentsOf: other)
     precondition(untouched == source)
     let oldAttrs = try fm.attributesOfItem(atPath: file.path)
     precondition(oldAttrs[.modificationDate] as? Date == stamp)
     let fresh = charts.appendingPathComponent("123-4-2026-03-31")
-    try ReportCache.save(report, to: fresh)
+    try ReportCache.save(Day(timestamp(first)!, report), to: fresh)
     for cached in [file, fresh] {
         let data = try Data(contentsOf: cached)
         let text = String(decoding: data, as: UTF8.self)
         precondition(!text.contains(extra) && !text.contains("AWAY") && !text.contains("stripes"))
         let date = timestamp(first)!
-        let chart = try Day(date, object(data))
+        let chart = try ReportCache.load(cached, date)
         let original = Day(date, report)
         precondition(
             chart.air == original.air && chart.rh == original.rh && chart.air.count == 2 && chart.rh.count == 2)
@@ -80,7 +122,6 @@ do {
         let rooms = try Room.decode(
             JSONSerialization.jsonObject(with: data("zones")) as! [JSON], object(data("zone.states")))
         let day = try Day(Date(), object(data("zone.dayReport")))
-        print(rooms.count, rooms.first?.air as Any, day.air.count, day.rh.prefix(2))
         precondition(rooms.first?.air == 23.27 && day.air.count >= 2 && day.rh[1] > 37 && day.rh[1] < 38)
         print("Cloud fixtures OK")
     }
@@ -101,9 +142,37 @@ do {
     print("Verified")
     let list = try b.snapshot()
     let sample = Room(id: 1, name: "Study", air: nil, rh: nil, target: nil, serials: ["default"])
+    func reportedOnline(active: Bool, fault: Int) -> Bool? {
+        var device = list[0]
+        var services = device.list("services")
+        guard
+            let i = services.firstIndex(where: {
+                ($0["type"] as? String)?.uppercased().hasPrefix("0000004A") == true
+                    || $0["type"] as? String == "4A"
+            })
+        else { return nil }
+        services[i]["characteristics"] =
+            services[i].list("characteristics") + [
+                ["type": "75", "value": active] as JSON, ["type": "77", "value": fault] as JSON,
+                ["type": "00000075-ABCD-EFFF-0000-000000000000", "value": false] as JSON,
+            ]
+        services.append(["type": "96", "characteristics": [["type": "75", "value": false] as JSON]])
+        device["services"] = services
+        return Bridge.match([device], [sample]).first?.online
+    }
+    precondition(reportedOnline(active: true, fault: 0) == true)
+    precondition(reportedOnline(active: false, fault: 0) == false)
+    precondition(reportedOnline(active: true, fault: 1) == false)
+    print("Thermostat status, fault and unrelated service handling passed")
+    var same = list[0]
+    same["aid"] = 99
+    precondition(Bridge.match(list + [same], [sample]).isEmpty)
+    var byName = sample
+    byName.serials = []
+    let named = Bridge.match(list, [byName])
+    precondition(named.count == 1 && named[0].air == 20.5)
     let room = Bridge.match(list, [sample])
     guard let r = room.first else {
-        print(list)
         exit(1)
     }
     precondition(r.air == 20.5 && r.rh == 51)

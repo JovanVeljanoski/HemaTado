@@ -63,6 +63,7 @@ final class Bridge {
     private var reading: SymmetricKey?, writing: SymmetricKey?
     private var rx: UInt64 = 0, tx: UInt64 = 0
     private var buffer = Data()
+    private static let crlf = Data([13, 10])
     private static let io = DispatchQueue(label: "org.hematado.network")
     // Browse the generic service type first. Never send a query containing
     // the saved home bridge name to a network that hasn't advertised it.
@@ -77,13 +78,16 @@ final class Bridge {
         discovery.browseResultsChangedHandler = { results, _ in
             if results.contains(where: matches) { signal.signal() }
         }
+        discovery.stateUpdateHandler = { state in
+            if case .failed = state { signal.signal() }
+        }
         discovery.start(queue: io)
         defer { discovery.cancel() }
         guard signal.wait(timeout: .now() + timeout) == .success else {
             throw Problem("No matching tado° bridge found on this network.")
         }
         if expected == nil { Thread.sleep(forTimeInterval: 0.35) }
-        return discovery.browseResults.filter(matches)
+        return io.sync { discovery.browseResults.filter(matches) }
     }
     static func advertisedEndpoint(_ name: String, timeout: Double) throws -> NWEndpoint {
         let results = try nearby(named: name, timeout: timeout)
@@ -183,13 +187,13 @@ final class Bridge {
         guard (0...2_097_152).contains(n) else { throw invalid }
         try fill(n)
         let data = Data(buffer.prefix(n))
-        buffer = Data(buffer.dropFirst(n))
+        buffer.removeFirst(n)
         return data
     }
     private func line() throws -> String {
         while buffer.count < 16384 {
-            if let range = buffer.range(of: Data([13, 10])) {
-                let data = try take(range.upperBound)
+            if let range = buffer.range(of: Self.crlf) {
+                let data = try take(range.upperBound - buffer.startIndex)
                 return String(decoding: data.dropLast(2), as: UTF8.self)
             }
             try fill(buffer.count + 1)
@@ -218,18 +222,25 @@ final class Bridge {
         }
         var length = 0
         var chunked = false
+        var complete = false
         for _ in 0..<64 {
             let h = try line().lowercased()
-            if h.isEmpty { break }
+            if h.isEmpty {
+                complete = true
+                break
+            }
             if h.hasPrefix("content-length:") {
                 length = Int(h.dropFirst(15).trimmingCharacters(in: .whitespaces)) ?? -1
             }
-            if h.contains("chunked") { chunked = true }
+            if h.hasPrefix("transfer-encoding:") && h.contains("chunked") { chunked = true }
         }
+        guard complete else { throw invalid }
         if !chunked { return try take(length) }
         var result = Data()
         while result.count < 2_097_152 {
-            guard let size = Int(try line(), radix: 16) else { throw invalid }
+            guard let size = Int(try line(), radix: 16), size >= 0, size <= 2_097_152 - result.count else {
+                throw invalid
+            }
             result += try take(size)
             guard try line() == "" else { throw invalid }
             if size == 0 { return result }
@@ -352,47 +363,61 @@ final class Bridge {
         }
         _ = try http("PUT", "/characteristics", bytes(["characteristics": fields]))
     }
+    private static func hapType(_ value: Any?) -> UInt32? {
+        guard let value = value as? String else { return nil }
+        let pieces = value.split(separator: "-", maxSplits: 1)
+        guard let prefix = pieces.first,
+            pieces.count == 1 || pieces[1].uppercased() == "0000-1000-8000-0026BB765291"
+        else { return nil }
+        return UInt32(prefix, radix: 16)
+    }
     static func chars(_ a: JSON) -> [String: JSON] {
         var attrs = [String: JSON]()
         for s in a.list("services") {
+            let service = hapType(s["type"])
             for c in s.list("characteristics") {
-                if let t = (c["type"] as? String)?.split(separator: "-").first, let v = UInt32(t, radix: 16) {
-                    attrs[String(v, radix: 16, uppercase: true)] = c
+                guard let v = hapType(c["type"]) else { continue }
+                // A battery or auxiliary sensor's status must not disable the thermostat.
+                if (v == 0x75 || v == 0x77 || v == 0x33 || v == 0x35 || v == 0xF) && service != 0x4A {
+                    continue
                 }
+                let key = String(v, radix: 16, uppercase: true)
+                if service == 0x4A || attrs[key] == nil { attrs[key] = c }
             }
         }
         return attrs
     }
     static func match(_ list: [JSON], _ rooms: [Room]) -> [Room] {
-        let thermostats = list.filter { a in
+        // Extract each device's characteristics once, not once per room.
+        typealias Thermostat = (aid: Int, attributes: [String: JSON], device: JSON)
+        let thermostats = list.compactMap { a -> Thermostat? in
             let c = chars(a)
-            return c["11"] != nil && c["35"] != nil && c["33"] != nil
+            guard let aid = a["aid"] as? Int, c["11"] != nil, c["35"] != nil, c["33"] != nil else { return nil }
+            return (aid, c, a)
         }
         let matches: [Room] = rooms.compactMap { room in
             let serialMatches = thermostats.filter { a in
-                guard let serial = Self.chars(a)["30"]?["value"] as? String, !serial.isEmpty else {
+                guard let serial = a.attributes["30"]?["value"] as? String, !serial.isEmpty else {
                     return false
                 }
                 return room.serials.contains { $0.caseInsensitiveCompare(serial) == .orderedSame }
             }
-            // One HomeKit accessory can have multiple services with names.
-            // Prefer a serial match and never choose between ambiguous thermostats.
-            let candidates = serialMatches.isEmpty ? thermostats : serialMatches
-            let byName = candidates.filter { a in
-                a.list("services").contains { service in
-                    service.list("characteristics").contains { characteristic in
-                        guard let type = (characteristic["type"] as? String)?.split(separator: "-").first,
-                            UInt32(type, radix: 16) == 0x23,
-                            let name = characteristic["value"] as? String
-                        else { return false }
-                        return name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(
-                            room.name) == .orderedSame
+            // Only scan service names for a missing or ambiguous serial.
+            var valid = serialMatches
+            if valid.count != 1 {
+                valid = (valid.isEmpty ? thermostats : valid).filter { a in
+                    a.device.list("services").contains { service in
+                        service.list("characteristics").contains { characteristic in
+                            guard hapType(characteristic["type"]) == 0x23,
+                                let name = characteristic["value"] as? String
+                            else { return false }
+                            return name.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(
+                                room.name) == .orderedSame
+                        }
                     }
                 }
             }
-            let valid = serialMatches.count == 1 ? serialMatches : byName
-            guard valid.count == 1, let a = valid.first, let aid = a["aid"] as? Int else { return nil }
-            let c = chars(a)
+            guard valid.count == 1, let (aid, c, _) = valid.first else { return nil }
             guard let air = number(c["11"]?["value"]), let t = number(c["35"]?["value"]) else { return nil }
             let rh = number(c["10"]?["value"])
             var r = room
@@ -403,7 +428,8 @@ final class Bridge {
             r.target = mode == 0 ? nil : t
             // 0F is CurrentHeatingCoolingState. Never infer heat from the target.
             r.heating = number(c["F"]?["value"]).map { $0 == 1 }
-            r.online = number(c["75"]?["value"]) != 1
+            // Optional HomeKit StatusActive and StatusFault, respectively.
+            r.online = number(c["75"]?["value"]) != 0 && number(c["77"]?["value"]) != 1
             r.minT = max(5, number(c["35"]?["minValue"]) ?? 5)
             r.maxT = min(25, number(c["35"]?["maxValue"]) ?? 25)
             return r

@@ -6,49 +6,52 @@ enum ReportCache {
     static let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("org.hematado.mac/Reports", isDirectory: true)
 
-    private static func chartData(_ report: JSON) throws -> Data {
-        let sensors = report.sub("measuredData")
-        func points(_ name: String) -> [JSON] {
-            sensors.sub(name).list("dataPoints").compactMap { p -> JSON? in
-                guard let time = p["timestamp"] as? String, timestamp(time) != nil else { return nil }
-                if name == "insideTemperature", let v = number(p.sub("value")["celsius"]) {
-                    return ["timestamp": time, "value": ["celsius": v]]
-                }
-                guard name == "humidity", let v = number(p["value"]) ?? number(p.sub("value")["percentage"])
-                else { return nil }
-                return ["timestamp": time, "value": v]
-            }
-        }
-        func intervals(_ name: String) -> [JSON] {
-            report.sub(name).list("dataIntervals").compactMap { p -> JSON? in
-                guard let a = p["from"] as? String, let b = p["to"] as? String,
-                    timestamp(a) != nil, timestamp(b) != nil
-                else { return nil }
-                if name == "callForHeat", let level = p["value"] as? String,
-                    ["LOW", "MEDIUM", "HIGH"].contains(level)
-                {
-                    return ["from": a, "to": b, "value": level]
-                }
-                guard name == "settings", let t = number(p.sub("value").sub("temperature")["celsius"]) else {
-                    return nil
-                }
-                return ["from": a, "to": b, "value": ["temperature": ["celsius": t]]]
-            }
-        }
-        var humidity: JSON = ["dataPoints": points("humidity")]
-        if sensors.sub("humidity")["percentageUnit"] as? String == "UNIT_INTERVAL" {
-            humidity["percentageUnit"] = "UNIT_INTERVAL"
-        }
-        let measured: JSON = [
-            "insideTemperature": ["dataPoints": points("insideTemperature")], "humidity": humidity,
-        ]
-        return try bytes([
-            "measuredData": measured, "callForHeat": ["dataIntervals": intervals("callForHeat")],
-            "settings": ["dataIntervals": intervals("settings")],
+    // Store the four plotted numeric series. Keep the date implied by the
+    // file name, in the home's time zone. JSONEncoder rejects nonfinite values.
+    private static func chartData(_ day: Day) throws -> Data {
+        try JSONEncoder().encode([
+            day.air, day.rh,
+            day.heat.flatMap { [$0.0, $0.1, $0.2] },
+            day.targets.flatMap { [$0.0, $0.1, $0.2] },
         ])
     }
 
-    static func save(_ report: JSON, to file: URL, modified: Date? = nil) throws {
+    static func load(_ file: URL, _ date: Date) throws -> Day {
+        let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+        let invalid = Problem("No usable chart data.")
+        guard attrs[.type] as? FileAttributeType == .typeRegular,
+            attrs[.ownerAccountID] as? UInt32 == getuid(),
+            (attrs[.size] as? Int ?? Int.max) <= 4_194_304
+        else { throw invalid }
+        let data = try Data(contentsOf: file)
+        // v0.2.4 and earlier wrote dictionaries. Read them during migration
+        // and if the user reopens an older app on the same Mac.
+        if data.first == 123 {
+            let report = try object(data)
+            guard report["measuredData"] is JSON else { throw invalid }
+            return Day(date, report)
+        }
+        let series = try JSONDecoder().decode([[Double]].self, from: data)
+        guard series.count == 4, series[0].count % 2 == 0, series[1].count % 2 == 0,
+            series[2].count % 3 == 0, series[3].count % 3 == 0
+        else { throw invalid }
+        var day = Day(date)
+        day.air = series[0]
+        day.rh = series[1]
+        func intervals(_ values: [Double]) throws -> [(Double, Double, Double)] {
+            try stride(from: 0, to: values.count, by: 3).map { i in
+                guard values[i] >= 0, values[i] < values[i + 1], values[i + 1] <= day.duration else {
+                    throw invalid
+                }
+                return (values[i], values[i + 1], values[i + 2])
+            }
+        }
+        day.heat = try intervals(series[2])
+        day.targets = try intervals(series[3])
+        return day
+    }
+
+    static func save(_ day: Day, to file: URL, modified: Date? = nil) throws {
         let fm = FileManager.default
         let folder = file.deletingLastPathComponent()
         try fm.createDirectory(
@@ -61,7 +64,7 @@ enum ReportCache {
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
         }
         let temp = folder.appendingPathComponent(UUID().uuidString)
-        try chartData(report).write(to: temp, options: .withoutOverwriting)
+        try chartData(day).write(to: temp, options: .withoutOverwriting)
         defer { try? fm.removeItem(at: temp) }
         var attributes: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
         if let modified { attributes[.modificationDate] = modified }
@@ -77,6 +80,11 @@ enum ReportCache {
         guard try fm.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType == .typeDirectory else {
             return
         }
+        let dates = DateFormatter()
+        dates.locale = Locale(identifier: "en_US_POSIX")
+        dates.calendar = calendar
+        dates.timeZone = calendar.timeZone
+        dates.dateFormat = "yyyy-MM-dd"
         var failure: Error?
         for file in try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
             guard
@@ -89,8 +97,10 @@ enum ReportCache {
                     let stamp = attrs[.modificationDate] as? Date
                 else { continue }
                 try autoreleasepool {
-                    let report = try object(Data(contentsOf: file))
-                    try save(report, to: file, modified: stamp)
+                    guard let date = dates.date(from: String(file.lastPathComponent.suffix(10))),
+                        let day = try? load(file, date)
+                    else { return }
+                    try save(day, to: file, modified: stamp)
                 }
             } catch { failure = error }
         }

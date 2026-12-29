@@ -104,6 +104,12 @@ struct Room {
     }
 }
 struct Day {
+    static func adjacent(_ day: Date, by step: Int, today: Date = Date(), cal: Calendar = calendar) -> Date? {
+        guard let result = cal.date(byAdding: .day, value: step, to: cal.startOfDay(for: day)),
+            result <= cal.startOfDay(for: today)
+        else { return nil }
+        return result
+    }
     var cached = false
     var start: Date
     var duration: Double
@@ -178,14 +184,28 @@ enum Vault {
             return try object(data)
         }
     }
-    // A user-initiated browser login creates a fresh entry. It never needs
-    // to read, overwrite or delete a different build's protected credentials.
+    // Reuse a readable entry for the same build. Leave inaccessible items alone.
     static func insert(_ name: String, _ info: JSON) throws {
         try access {
+            let value = try bytes(info)
+            if let prior = prefs.string(forKey: "keychain." + name), prior.hasPrefix(name + "."),
+                UUID(uuidString: String(prior.dropFirst(name.count + 1))) != nil
+            {
+                let current = query(name)
+                var read = current
+                read[kSecReturnData as String] = true
+                var previous: CFTypeRef?
+                let attributes = [kSecValueData as String: value]
+                if SecItemCopyMatching(read as CFDictionary, &previous) == errSecSuccess,
+                    SecItemUpdate(current as CFDictionary, attributes as CFDictionary) == errSecSuccess
+                {
+                    return
+                }
+            }
             let account = name + "." + UUID().uuidString
             var q = query(name)
             q[kSecAttrAccount as String] = account
-            q[kSecValueData as String] = try bytes(info)
+            q[kSecValueData as String] = value
             q[kSecAttrLabel as String] = "HemaTado " + name
             q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             guard SecItemAdd(q as CFDictionary, nil) == errSecSuccess else {

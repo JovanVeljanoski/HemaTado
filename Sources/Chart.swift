@@ -27,9 +27,27 @@ func text(_ s: String, _ x: CGFloat, _ y: CGFloat, _ f: NSFont, _ c: NSColor, _ 
 }
 final class Chart: NSView {
     override var isFlipped: Bool { true }
+    private var ticks = [String]()
+    private let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+    private var bandOpacity = 0.17
     var day: Day? {
         didSet {
             pointer = nil
+            if let day {
+                let cal = calendar
+                clock.timeZone = cal.timeZone
+                ticks =
+                    (0..<4).map { i in
+                        let time = day.start.addingTimeInterval(Double(i) * 21600)
+                        return String(format: "%02d", cal.component(.hour, from: time))
+                    } + ["24"]
+                bandOpacity = min(0.45, max(0.05, prefs.object(forKey: "heatBandOpacity") as? Double ?? 0.17))
+            }
             needsDisplay = true
         }
     }
@@ -47,7 +65,9 @@ final class Chart: NSView {
     }
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        pointer = plot.contains(p) ? (p.x - plot.minX) / plot.width : nil
+        let next: Double? = plot.contains(p) ? (p.x - plot.minX) / plot.width : nil
+        guard next != pointer else { return }
+        pointer = next
         needsDisplay = true
     }
     override func mouseExited(with event: NSEvent) {
@@ -63,7 +83,6 @@ final class Chart: NSView {
         let len = day.duration
         func px(_ time: Double) -> Double { p.minX + p.width * time / len }
         for i in 0...4 { paint(boxAt(p.minX, p.minY + Double(i) * p.height / 4, p.width, 1), rule) }
-        let bandOpacity = min(0.45, max(0.05, prefs.object(forKey: "heatBandOpacity") as? Double ?? 0.17))
         for (start, end, level) in day.heat {
             paint(
                 boxAt(px(start), p.minY, px(end) - px(start), p.height),
@@ -72,9 +91,8 @@ final class Chart: NSView {
             paint(boxAt(px(start), p.maxY - 3, px(end) - px(start), 3), coral.withAlphaComponent(level * 0.7))
         }
         for i in 0...4 {
-            let time = calendar.date(byAdding: .hour, value: i * 6, to: day.start)!
-            let x = i == 4 ? p.maxX : px(time.timeIntervalSince(day.start))
-            text(i == 4 ? "24" : formatted(time, "HH"), x, 160, font(11, .medium), muted, 0.5)
+            let x = i == 4 ? p.maxX : px(Double(i) * 21600)
+            text(ticks[i], x, 160, font(11, .medium), muted, 0.5)
         }
         var values = [String]()
         for humidityMode in [false, true] {
@@ -128,7 +146,7 @@ final class Chart: NSView {
                 values.append("Set " + temp(target.2))
             }
             let s =
-                formatted(day.start.addingTimeInterval(t), "HH:mm") + "    "
+                clock.string(from: day.start.addingTimeInterval(t)) + "    "
                 + (values.isEmpty ? "No reading" : values.joined(separator: "   "))
             paint(boxAt(99, 177, 248, 23), ink, 8)
             text(s, 223, 181, font(12, .medium), .white, 0.5)
