@@ -39,12 +39,18 @@ do {
             budget: (left, 86400), now: now)
     }
     precondition(delay(0, local: true, alerts: 0) == nil && delay(0, local: false, alerts: 0) == nil)
-    precondition(delay(240, local: true, visible: true, alerts: 0) == 60)
+    precondition(delay(30, local: true, visible: true, alerts: 0) == 30)
+    precondition(delay(60, local: true, visible: true, left: 0) == 0)
     precondition(delay(300, local: true, left: 0) == 0)
     precondition(delay(100, local: false) == 1700)
     precondition(delay(0, local: false, left: 20) == 10801)
     precondition(delay(3600, local: false, left: 12) == 86401)
-    print("Idle, local, cloud, elapsed-time and reserve scheduling passed")
+    precondition(Bridge.retryDelay(attempt: 0, limit: 1, visible: true, alerts: 0, immediate: false) == 3)
+    precondition(Bridge.retryDelay(attempt: 1, limit: 1, visible: true, alerts: 0, immediate: false) == 60)
+    precondition(Bridge.retryDelay(attempt: 8, limit: 5, visible: false, alerts: 1, immediate: false) == 300)
+    precondition(Bridge.retryDelay(attempt: 8, limit: 5, visible: false, alerts: 0, immediate: true) == nil)
+    precondition(Bridge.retryDelay(attempt: 8, limit: 5, visible: true, alerts: 0, immediate: true) == 0.1)
+    print("Idle, local, cloud, bridge recovery, elapsed-time and reserve scheduling passed")
 
     var tracker = RoomAlerts()
     var low = Room(id: 1, name: "Study", air: 18, rh: 65, target: 20)
@@ -173,7 +179,8 @@ do {
         try Bridge.checkPairing(0)
         fatalError("Already paired")
     } catch { precondition(error.localizedDescription == Bridge.alreadyPaired) }
-    if CommandLine.arguments.count > 1 {
+    let inMemory = CommandLine.arguments.dropFirst().first == "--in-memory"
+    if !inMemory && CommandLine.arguments.count > 1 {
         let path = CommandLine.arguments[1] + "/"
         func data(_ s: String) throws -> Data { try Data(contentsOf: URL(fileURLWithPath: path + s + ".json")) }
         let rooms = try Room.decode(
@@ -207,6 +214,23 @@ do {
     precondition(Bridge.match(group.reversed(), [multi]).first?.aid == zone.aid)
     precondition(Bridge.match(group + [valve(5, "C")], [multi]).isEmpty)
     precondition(Bridge.match([valve(2, "A"), valve(3, "B", 21)], [multi]).isEmpty)
+    var mixed = multi
+    mixed.serials = ["VAa", "RUb", "VAc"]
+    let trio = [valve(2, "VAA"), valve(3, "RUB"), valve(4, "VAC")]
+    for order in [trio, Array(trio.reversed())] {
+        let local = Bridge.match(order, [mixed]).first!
+        precondition(local.aid == 2 && local.members == [2, 3, 4])
+        precondition(local.air == 21 && local.rh == 43)
+        let details = local.sensorDetails!
+        precondition(details.contains("Using Wall thermostat") && details.contains("Radiator valve 2"))
+        precondition(!details.contains("RUB") && !details.contains("VAA"))
+    }
+    precondition(Bridge.match([trio[0], trio[2]], [mixed]).isEmpty)
+    var wireless = mixed
+    wireless.serials[1] = "SUb"
+    let invalidRH = Bridge.match([trio[0], valve(61, "SUB"), trio[2]], [wireless]).first!
+    precondition(invalidRH.rh == nil && invalidRH.aid == 2)
+    print("Room sensor selection, independent controls, safe missing data and private tooltips passed")
     var overlap = multi
     overlap.serials = ["C"]
     precondition(Bridge.match(group, [multi, overlap]).isEmpty)
@@ -214,14 +238,23 @@ do {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = PairingStore(folder: folder)
-    let save = try store.prepare()
-    let record = try Bridge("", simulator: true).pair("123-45-678", "sim")
-    try save(record)
-    guard let pair = try PairingStore(folder: folder).load() else { fatalError("Missing new pairing") }
-    let keyFile = folder.appendingPathComponent("bridge-v1.enc")
-    let attrs = try FileManager.default.attributesOfItem(atPath: keyFile.path)
-    precondition(attrs[.posixPermissions] as? Int == 0o600)
-    print("Code entry, paired flag, encrypted storage and reload OK")
+    // Virtual runners have no Secure Enclave. Only the simulator can use
+    // an in-memory pairing. Local tests still exercise encrypted persistence.
+    let pair: JSON
+    if inMemory {
+        pair = try Bridge("", simulator: true).pair("123-45-678", "sim")
+        print("Simulator pairing in memory. Secure Enclave storage test skipped.")
+    } else {
+        let save = try store.prepare()
+        let record = try Bridge("", simulator: true).pair("123-45-678", "sim")
+        try save(record)
+        guard let loaded = try PairingStore(folder: folder).load() else { fatalError("Missing new pairing") }
+        pair = loaded
+        let keyFile = folder.appendingPathComponent("bridge-v1.enc")
+        let attrs = try FileManager.default.attributesOfItem(atPath: keyFile.path)
+        precondition(attrs[.posixPermissions] as? Int == 0o600)
+        print("Code entry, paired flag, encrypted storage and reload OK")
+    }
     print("Paired")
     let b = try Bridge("", simulator: true)
     try b.verify(pair)

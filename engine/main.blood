@@ -69,7 +69,7 @@ pub fn plot(samples: [f64], seconds: f64, span: f64, mut out: [f64]) -> i64 {
 @export("ht_interval")
 pub fn interval(local: i64, alerts: i64, visible: i64, remaining: i64, reset: i64) -> i64 {
     if alerts == 0 && visible == 0 { return 0 }
-    if local != 0 { return 300 }
+    if local != 0 { return if visible != 0 { 60 } else { 300 } }
     if remaining <= 12 { return 0 }
     std.num.max<i64>(1800, reset / (remaining - 12) + 1)
 }
@@ -99,8 +99,9 @@ test "no polling while hidden, reserve for changes" {
     assert interval(0, 0, 0, 60, 2000) == 0
     assert interval(0, 1, 1, 12, 300) == 0
     assert interval(1, 0, 0, 99, 80000) == 0
-    assert interval(1, 0, 1, 10, 80000) == 300
+    assert interval(1, 0, 1, 10, 80000) == 60
     assert interval(1, 1, 0, 0, 80000) == 300
+    assert interval(1, 1, 1, 20, 80000) == 60
     assert interval(0, 1, 1, 50, 38000) == 1800
     assert interval(0, 1, 0, 20, 38000) == 4751
 }

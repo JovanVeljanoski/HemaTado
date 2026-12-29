@@ -1,0 +1,53 @@
+name: macOS CI
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: Build and test on Apple silicon
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select the runner's Apple toolchain
+        run: |
+          test "$(uname -m)" = arm64
+          echo "DEVELOPER_DIR=$(xcode-select -p)" >> "$GITHUB_ENV"
+          swift --version
+
+      - name: Build the app and test the Blood engine
+        run: |
+          bash build.sh
+          codesign --verify --deep --strict HemaTado.app
+          test "$(lipo -archs HemaTado.app/Contents/MacOS/HemaTado)" = arm64
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Test room readings, alerts and simulated bridge controls
+        run: |
+          python -m venv .tools/sim
+          .tools/sim/bin/python -m pip install HAP-python==6.0.1
+          bash Tests/test.sh
+          bash Tests/run.sh --in-memory
+
+      - name: Test the window, Dock, charts and quick quit
+        run: |
+          bash Tests/quick-quit.sh
+          build/QuickQuit --demo
+          HemaTado.app/Contents/MacOS/HemaTado --demo --render
+          test -s build/window.png

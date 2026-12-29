@@ -1,4 +1,4 @@
-HemaTado 0.3.1
+HemaTado 0.3.2
 Independent Mac app for tado° V3 and V3+ heating rooms.
 
 Requirements
@@ -18,6 +18,6 @@ The room switch remembers the target when you turn heating off in HemaTado. Whil
 
 Click any label below Daily climate to show or hide that part of the graph. Your choices are saved. Outside temperature starts off and uses weather readings from the tado° daily report when available. Hover over the chart to see values at a specific time.
 
-Use ⌘R to refresh. Close the window with the red button or ⌘W and click the Dock icon to bring it back. Press ⌘Q to quit completely.
+HemaTado tries the paired bridge first and returns to it automatically when it becomes available. Hover over the local temperature or humidity to see the sensor in use and compare devices. The time shows the last successful check. Use ⌘R to refresh. Close the window with the red button or ⌘W and click the Dock icon to bring it back. Press ⌘Q to quit completely.
 
-Press ⌘, to enable temperature or humidity alerts and allow notifications. The Dock badge counts rooms with active alerts. Alerts are off by default. When enabled they work with the window closed while HemaTado is running and your Mac is awake. Rooms are checked about every 5 minutes locally and every 30 minutes or longer on Cloud. Alerts can miss changes between checks. With alerts off, closing the window pauses automatic checks.
+Press ⌘, to enable temperature or humidity alerts and allow notifications. The Dock badge counts rooms with active alerts. Alerts are off by default. When enabled they work with the window closed while HemaTado is running and your Mac is awake. Local checks run about once a minute while visible and every five minutes for background alerts. Automatic Cloud checks are at least 30 minutes apart. Alerts can miss changes between checks. With alerts off, closing the window pauses automatic checks.

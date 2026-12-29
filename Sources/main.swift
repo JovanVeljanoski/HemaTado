@@ -37,6 +37,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     private var localRetry: Timer?
     private var retryIndex = 0
     private var retryLimit = 0
+    private var lastProbe = Date.distantPast
+    // Access only on the serial device worker. A flapping bridge must not
+    // turn the faster local timer into a cloud polling loop.
+    private var lastCloudRead = Date.distantPast
     var rooms = [Room](), index = 0, day = Date(), pending: Double?, busy = false, writing = false
     var deferred: Timer?, poll: Timer?, lastCheck = Date.distantPast
     var lastReport = Date.distantPast
@@ -221,8 +225,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 self.updateDateLabel()
                 precondition(self.dateLabel.stringValue == "Today · cached")
                 print("Local controls during cloud re-login and cached label passed")
-                self.rooms[0].aid = nil
+                self.rooms[0].sensorDetails = "Using Wall thermostat"
                 self.show()
+                precondition(
+                    self.wet.toolTip?.contains("Wall thermostat") == true
+                        && self.current.toolTip == self.wet.toolTip)
+                self.rooms[0].aid = nil
+                self.rooms[0].sensorDetails = nil
+                self.show()
+                precondition(self.wet.toolTip == nil && self.current.toolTip == nil)
                 print("Pairing success and failure on welcome and settings passed")
                 precondition(!self.plus.isHidden && self.plus.isEnabled)
                 precondition(self.view.lit && self.power.state == .on)
@@ -385,6 +396,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         roomButton.title = (r?.name ?? "Rooms") + (rooms.count > 1 ? "  ⌄" : "")
         current.stringValue = temp(r?.air)
         wet.stringValue = humidity(r?.rh)
+        let details = r?.sensorDetails.map {
+            $0 + "\nLast bridge check " + formatted(lastCheck, "HH:mm:ss") + ". Sensor sample time unavailable."
+        }
+        wet.toolTip = details
+        current.toolTip = details
         view.standby = !isOn && r != nil
         target.stringValue = temp(pending ?? r?.target ?? r.map(nextTarget))
         target.textColor = view.standby ? muted : ink
@@ -394,7 +410,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             : (preview
                 ? "Preview"
                 : (r == nil
-                    ? "" : (r?.aid != nil ? "Local" : "Cloud") + " · " + formatted(lastCheck, "HH:mm")))
+                    ? ""
+                    : (stale ? "Stale" : r?.aid != nil ? "Local" : "Cloud") + " · "
+                        + formatted(lastCheck, "HH:mm")))
         hint.toolTip = nil
         hint.stringValue =
             writing
@@ -482,9 +500,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 return found
             } catch {
                 let reason = error.localizedDescription
-                let limit = error is Incomplete ? 6 : 1
+                let limit = error is Incomplete ? 5 : 1
                 onMain {
                     self.bridgeStatus(reason)
+                    self.lastProbe = Date()
                     self.retryLimit = limit
                 }
             }
@@ -494,6 +513,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         guard explicit || Cloud.automaticAllowed else {
             throw Problem("Low cloud quota. Refresh manually with ⌘R.")
         }
+        if !explicit && prefs.bool(forKey: "paired"),
+            let delay = Cloud.pollDelay(
+                since: lastCloudRead, local: false, visible: true,
+                alerts: 0, budget: Cloud.budget()), delay > 0
+        {
+            throw Problem("Bridge unavailable. Retrying locally. Use ⌘R for Cloud.")
+        }
+        lastCloudRead = Date()
         return try cloud.rooms()
     }
     // A reachable bridge can briefly return incomplete readings. Retry only
@@ -505,13 +532,23 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         retryIndex = 0
         retryLimit = 0
     }
-    private func retryBridge() {
-        let delays: [Double] = [3, 8, 15, 30, 60, 120]
-        guard !preview, !quitting, retryIndex < retryLimit, retryIndex < delays.count,
-            prefs.bool(forKey: "paired"), localRetry?.isValid != true,
-            monitoring
+    private func retryBridge(onReturn: Bool = false) {
+        guard !preview, !quitting, retryLimit > 0, retryToken == nil, !busy, !writing,
+            prefs.bool(forKey: "paired"), monitoring, PairingStore.current.exists
         else { return }
-        localRetry = Timer.scheduledTimer(withTimeInterval: delays[retryIndex], repeats: false) {
+        let now = Date()
+        let immediate = onReturn && now.timeIntervalSince(lastProbe) >= 15
+        if immediate {
+            localRetry?.invalidate()
+        } else if localRetry?.isValid == true {
+            return
+        }
+        guard
+            let delay = Bridge.retryDelay(
+                attempt: retryIndex, limit: retryLimit, visible: visible, alerts: settings.enabled,
+                immediate: immediate)
+        else { return }
+        localRetry = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) {
             [weak self] _ in
             guard let self, !self.quitting, prefs.bool(forKey: "paired"),
                 self.monitoring
@@ -521,6 +558,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 self.retryBridge()
                 return
             }
+            self.lastProbe = Date()
             self.retryIndex += 1
             let attempt = self.retryIndex
             self.workerRetry(attempt)
@@ -553,7 +591,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                         self.history(false)
                     }
                 case .failure(let error):
-                    if error is Incomplete { self.retryLimit = 6 }
+                    if error is Incomplete { self.retryLimit = 5 }
                     self.bridgeStatus(error.localizedDescription)
                     self.retryBridge()
                 }
@@ -599,7 +637,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 let result = try fetch(explicit: explicit)
                 onMain {
                     self.displayRooms(result)
-                    self.retryBridge()
                     if !readbackOnly && self.visible
                         && (self.deferredHistory || self.chart.day == nil || calendar.isDateInToday(self.day))
                     {
@@ -613,7 +650,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                     self.busy = false
                     self.lastAttempt = Date()
                     self.stale = true
-                    self.retryBridge()
                     self.show()
                     self.hint.stringValue = error.localizedDescription
                     self.hint.toolTip = error.localizedDescription
@@ -1089,7 +1125,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     // Keep an absolute deadline so focus changes cannot postpone an alert.
     func schedule(minimum: TimeInterval = 0.1) {
         poll?.invalidate()
-        guard !preview, !view.welcome, !quitting, monitoring else { return }
+        if !monitoring {
+            localRetry?.invalidate()
+            localRetry = nil
+            return
+        }
+        retryBridge()
+        guard !preview, !view.welcome, !quitting else { return }
         let delay = Cloud.pollDelay(
             since: lastAttempt, local: room?.aid != nil && !stale,
             visible: visible, alerts: settings.enabled, budget: Cloud.budget())
@@ -1106,7 +1148,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     func windowDidChangeOcclusionState(_ notification: Notification) {
         guard gear != nil else { return }
         schedule()
-        if !busy && retryToken == nil { retryBridge() }
+        if visible { checkOnReturn() }
         if visible && !preview && !view.welcome && !writing
             && (deferredHistory || (followingToday && reportDue))
         {
@@ -1117,9 +1159,21 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
     @objc func wake() {
         if followingToday { day = Date() }
         schedule()
+        checkOnReturn()
+    }
+    private func checkOnReturn() {
+        guard monitoring, !quitting, !busy, !writing, pending == nil, readback?.isValid != true else { return }
+        if retryLimit > 0 {
+            retryBridge(onReturn: true)
+        } else if room?.aid != nil, Date().timeIntervalSince(lastAttempt) >= 15 {
+            update(false)
+        }
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        if gear != nil { schedule() }
+        if gear != nil {
+            schedule()
+            checkOnReturn()
+        }
     }
 
     private func requestNotifications() {

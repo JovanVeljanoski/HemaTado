@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Library/Developer/CommandLineTools}"
 export XDG_CACHE_HOME="$PWD/.tools/cache" CLANG_MODULE_CACHE_PATH="$PWD/.tools/modules"
 mkdir -p build .tools
 if [[ ! -x .tools/blood ]]; then

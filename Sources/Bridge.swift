@@ -388,6 +388,17 @@ final class Bridge {
         }
         return attrs
     }
+    // After quick retries, keep looking for the paired bridge at the normal
+    // local cadence, independently of cloud requests and their quota.
+    static func retryDelay(attempt: Int, limit: Int, visible: Bool, alerts: Int64, immediate: Bool)
+        -> TimeInterval?
+    {
+        let normal = ht_interval(1, alerts, visible ? 1 : 0, 0, 0)
+        guard normal > 0, limit > 0 else { return nil }
+        if immediate { return 0.1 }
+        let quick: [TimeInterval] = [3, 8, 15, 30, 60]
+        return attempt < min(limit, quick.count) ? quick[attempt] : Double(normal)
+    }
     static func match(_ list: [JSON], _ rooms: [Room]) -> [Room] {
         // Extract each device's characteristics once, not once per room.
         typealias Thermostat = (aid: Int, attributes: [String: JSON], device: JSON)
@@ -428,8 +439,41 @@ final class Bridge {
             var r = room
             r.aid = primary.aid
             r.members = group.map { $0.aid }
-            r.air = number(primary.attributes["11"]?["value"])
-            r.rh = number(primary.attributes["10"]?["value"])
+            // The zone leader controls the heat. Prefer a single room sensor for
+            // both measurements, regardless of cached order or discovery order.
+            func isRoomSensor(_ id: String) -> Bool {
+                id.hasPrefix("RU") || id.hasPrefix("SU")
+            }
+            let walls = order.filter(isRoomSensor)
+            var source = primary
+            if walls.count == 1 {
+                // A missing wall sensor should not silently switch alerts to a valve.
+                guard let wall = group.first(where: { serial($0) == walls[0] }) else { return nil }
+                source = wall
+            }
+            var valve = 0
+            var details = [String]()
+            for device in group {
+                let name: String
+                switch serial(device).prefix(2) {
+                case "RU": name = "Wall thermostat"
+                case "SU": name = "Wireless temperature sensor"
+                case "VA":
+                    valve += 1
+                    name = "Radiator valve \(valve)"
+                default: name = "Thermostat"
+                }
+                let air = number(device.attributes["11"]?["value"])
+                let rh = number(device.attributes["10"]?["value"]).flatMap { (0...100).contains($0) ? $0 : nil }
+                let selected = device.aid == source.aid
+                if selected {
+                    r.air = air
+                    r.rh = rh
+                }
+                let prefix = selected ? "Using " : ""
+                details.append("\(prefix)\(name) · \(temp(air))C · \(humidity(rh))")
+            }
+            r.sensorDetails = details.joined(separator: "\n")
             r.online = true
             r.heating = false
             for member in group {

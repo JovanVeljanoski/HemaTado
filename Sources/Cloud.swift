@@ -217,7 +217,7 @@ final class Cloud {
             zones = raw.filter { $0["type"] as? String == "HEATING" }.map { z in
                 [
                     "id": z["id"] as? Int ?? 0, "name": z["name"] as? String ?? "Room", "type": "HEATING",
-                    // Prefer the zone leader for measurements. Older caches retain cloud order.
+                    // Keep the zone leader first for controls. Bridge.match selects the sensor separately.
                     "devices": z.list("devices").sorted {
                         func leader(_ d: JSON) -> Bool {
                             (d["duties"] as? [String])?.contains("ZONE_LEADER") == true

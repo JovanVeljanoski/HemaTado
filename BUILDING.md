@@ -39,6 +39,12 @@ bash Tests/run.sh
 
 You can also pass a path to the [node-tado-client](https://github.com/mattdavis90/node-tado-client) fixture directory containing `zones.json`, `zone.states.json` and `zone.dayReport.json` to `Tests/run.sh`.
 
+## Continuous integration
+
+[macOS CI](https://github.com/JovanVeljanoski/HemaTado/actions/workflows/macos.yml) runs on Apple silicon for pull requests and pushes to `master`. It builds the app, verifies its signature and architecture, tests the Blood engine, runs the loopback bridge simulator and exercises the app in demo mode.
+
+On a virtual Mac, use `bash Tests/run.sh --in-memory` to skip the Secure Enclave storage test. The simulator still pairs, reads, changes the target and unpairs. Run the default test on a physical Mac before releasing to check encrypted storage as well.
+
 ## Where things live
 
 - [engine/main.blood](engine/main.blood) handles setpoint changes, command routing, alert thresholds, chart scaling, caching and refresh intervals.

@@ -84,6 +84,7 @@ struct Room {
     var serials = [String]()
     var aid: Int?
     var members = [Int]()
+    var sensorDetails: String?
     var minT = 5.0, maxT = 25.0
     static func decode(_ zones: [JSON], _ snapshot: JSON) -> [Room] {
         zones.compactMap { z in
