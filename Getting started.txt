@@ -1,4 +1,4 @@
-HemaTado 0.3.4
+HemaTado 0.3.5
 Independent Mac app for tado° V3 and V3+ heating rooms.
 
 Requirements
@@ -12,6 +12,8 @@ After an update, use Connect to tado° if asked. This creates a fresh session in
 Cloud access works at home and away. For optional local control, open Settings and choose Pair bridge while on your home Wi-Fi. Enter the HomeKit code printed on the bridge. Pair only an unpaired bridge you own. Leave an existing Apple Home or other controller pairing intact. Unpair in Settings before removing HemaTado.
 
 Using the app
+Choose HemaTado → About HemaTado for your version, the source code and the MIT license.
+
 Choose a room by clicking its name. A green light means that room is requesting heat. Idle means heating is enabled but the room is not calling for heat. Off disables room heating. A gray light with Unknown or Offline means a current reading is unavailable. The light reflects the latest reading and is not a boiler sensor.
 
 The room switch remembers the target when you turn heating off in HemaTado. While off, + and − adjust the next target without starting the heat. It defaults to 20°C if there's no saved target. Local changes follow your bridge’s manual duration. Cloud switch changes stay in force until canceled. Cloud temperature adjustments last until the next schedule block. Resume schedule uses the cloud to remove the override.

@@ -72,6 +72,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         let root = NSMenuItem()
         menu.addItem(root)
         let file = NSMenu()
+        file.addItem(
+            withTitle: "About HemaTado", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+            keyEquivalent: "").target = NSApp
+        file.addItem(.separator())
         file.addItem(withTitle: "Settings…", action: #selector(options), keyEquivalent: ",").target = self
         file.addItem(withTitle: "Refresh", action: #selector(refresh), keyEquivalent: "r").target = self
         file.addItem(
@@ -171,6 +175,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             if preview {
                 window.performClose(nil)
                 precondition(!window.isVisible && !window.isMiniaturized && !visible)
+                guard let about = file.items.first, about.title == "About HemaTado", about.target === NSApp,
+                    about.action == #selector(NSApplication.orderFrontStandardAboutPanel(_:))
+                else { fatalError("Missing About menu item") }
+                print("About HemaTado is available with the dashboard closed")
                 _ = roomAlerts.check(rooms, flags: 15, bounds: [220, 250, 350, 450])
                 updateBadge()
                 precondition(NSApp.dockTile.badgeLabel == "2")
