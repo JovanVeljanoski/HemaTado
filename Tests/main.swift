@@ -76,6 +76,69 @@ do {
     precondition(scan(0).isEmpty && tracker.count == 0)
     print("Alert boundaries, room count, missing sensors, hysteresis, unrelated settings and clearing passed")
 
+    // A HomeKit poll has a check time, but no timestamp for the humidity measurement.
+    let noon = calendar.startOfDay(for: now).addingTimeInterval(43200)
+    var today = Day(noon)
+    today.rh = [43260, 70, 43140, 52.7, 43000, 58, 43180, 101, 43190, -1]
+    let raw = Room(id: 7, name: "Study", air: 19, rh: 45, target: 20, aid: 3)
+    var initial = raw
+    initial.recordHumidity(from: today, roomID: 8, at: noon)
+    precondition(initial.humidityReport == nil)
+    var past = Day(noon.addingTimeInterval(-86400))
+    past.rh = [43140, 77]
+    initial.recordHumidity(from: past, roomID: 7, at: noon)
+    precondition(initial.humidityReport == nil)
+    initial.recordHumidity(from: today, roomID: 7, at: noon)
+    precondition(initial.humidityCorrection(at: noon) == nil)
+    var missing = raw
+    missing.rh = nil
+    missing.recordHumidity(from: today, roomID: 7, at: noon)
+    precondition(missing.humidityCorrection(at: noon)?.value == 52.7)
+    var restored = raw
+    restored.compareHumidity(with: missing, at: noon)
+    precondition(restored.humidityCorrection(at: noon) == nil)
+    var repeated = raw
+    repeated.compareHumidity(with: initial, at: noon)
+    precondition(repeated.rh == 45 && repeated.humidityCorrection(at: noon)?.value == 52.7)
+    precondition(repeated.humidityCorrection(at: noon.addingTimeInterval(4440)) == nil)
+    precondition(repeated.humidityCorrection(at: noon.addingTimeInterval(-120)) == nil)
+    let midnight = today.start.addingTimeInterval(today.duration)
+    precondition(!HumiditySample(time: midnight.addingTimeInterval(-60), value: 61).isFresh(at: midnight))
+    var changed = raw
+    changed.rh = 58
+    changed.compareHumidity(with: repeated, at: noon)
+    precondition(changed.humidityCorrection(at: noon) == nil)
+    var again = changed
+    again.compareHumidity(with: changed, at: noon.addingTimeInterval(30))
+    again.recordHumidity(from: today, roomID: 7, at: noon.addingTimeInterval(30))
+    precondition(again.humidityCorrection(at: noon.addingTimeInterval(30)) == nil)
+    today.rh = [43201, 58.4]
+    again.recordHumidity(from: today, roomID: 7, at: noon.addingTimeInterval(30))
+    precondition(again.humidityCorrection(at: noon.addingTimeInterval(30)) == nil)
+    today.rh = [43202, 61]
+    again.recordHumidity(from: today, roomID: 7, at: noon.addingTimeInterval(30))
+    precondition(again.humidityCorrection(at: noon.addingTimeInterval(30))?.value == 61)
+
+    var live = Day(now)
+    live.rh = [now.timeIntervalSince(live.start), 52.7]
+    var mixedRoom = raw
+    mixedRoom.compareHumidity(with: raw, at: now)
+    mixedRoom.recordHumidity(from: live, roomID: 7, at: now)
+    precondition(mixedRoom.currentHumidity == 52.7 && mixedRoom.air == 19 && mixedRoom.target == 20)
+    var humidityAlerts = RoomAlerts()
+    let bounds: [Int64] = [180, 250, 350, 500]
+    precondition(humidityAlerts.check([mixedRoom], flags: 8, bounds: bounds).first?.1 == 8)
+    var nextPoll = raw
+    nextPoll.compareHumidity(with: mixedRoom, at: now)
+    precondition(
+        humidityAlerts.check([nextPoll], flags: 8, bounds: bounds).isEmpty && humidityAlerts.count == 1)
+    nextPoll.online = false
+    precondition(nextPoll.currentHumidity == 45)
+    nextPoll.online = true
+    nextPoll.aid = nil
+    precondition(nextPoll.currentHumidity == 45)
+    print("Room humidity, local recovery, report age, midnight, source changes and alerts passed")
+
     let config = Cloud.session.configuration
     precondition(
         config.urlCache == nil && config.httpCookieStorage == nil && config.urlCredentialStorage == nil)

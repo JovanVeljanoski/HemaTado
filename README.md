@@ -10,8 +10,8 @@
   Apple silicon · macOS 15 or later · Under 1 MB
 </p>
 <p align="center">
-  <a href="https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.3/HemaTado-0.3.3-arm64.zip"><strong>Download HemaTado 0.3.3 for Mac</strong></a> · <a href="https://github.com/JovanVeljanoski/HemaTado/releases/tag/v0.3.3">Release notes</a>
-  <br><sub>314 KB ZIP · This build is not notarized by Apple.</sub>
+  <a href="https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.4/HemaTado-0.3.4-arm64.zip"><strong>Download HemaTado 0.3.4 for Mac</strong></a> · <a href="https://github.com/JovanVeljanoski/HemaTado/releases/tag/v0.3.4">Release notes</a>
+  <br><sub>323 KB ZIP · This build is not notarized by Apple.</sub>
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@ Close the window with the red button or **⌘W**. HemaTado stays in the Dock, re
 
 ## Get started
 
-1. [Download the ZIP](https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.3/HemaTado-0.3.3-arm64.zip), unzip it and move **HemaTado.app** to Applications. The app is ad hoc signed and unnotarized, so macOS may block it on first launch. You can also [build it from source](BUILDING.md).
+1. [Download the ZIP](https://github.com/JovanVeljanoski/HemaTado/releases/download/v0.3.4/HemaTado-0.3.4-arm64.zip), unzip it and move **HemaTado.app** to Applications. The app is ad hoc signed and unnotarized, so macOS may block it on first launch. You can also [build it from source](BUILDING.md).
 2. Open **HemaTado** and choose **Connect to tado°**. Check that the codes match, then approve the connection in your browser.
 3. Click the room name to switch rooms. Use **−** or **+** to adjust the target by 0.5 °C.
 
@@ -50,11 +50,13 @@ HemaTado uses your paired bridge whenever it’s available. It switches to **Clo
 | **Local** · Home Wi-Fi | About once a minute with the window visible, or every five minutes for background alerts | Your bridge sets the duration of manual changes. |
 | **Cloud** · Anywhere with internet | Every 30 minutes or longer, depending on your daily allowance | Temperature changes last until the next schedule block. Switching a room on or off lasts until you change it or resume the schedule. |
 
-**Which sensor am I seeing?** Hover over the temperature or humidity in Local mode to compare devices. If the room has one recognized wall thermostat or wireless temperature sensor, HemaTado uses it for both readings. Otherwise it uses the first matching thermostat in the saved room order.
+**Which sensor am I seeing?** Hover over the temperature or humidity in Local mode to compare devices. HemaTado prefers a single wall thermostat or wireless temperature sensor. Otherwise it uses the first matching thermostat in the saved room order.
+
+**Why does Humidity say Cloud?** If the bridge repeats a humidity reading and today’s graph differs by at least one percentage point, HemaTado uses the graph’s latest reading for that room and its alerts. It also fills in missing humidity. The time beside **Humidity** shows when the cloud sample was recorded. A change at the bridge takes priority again. Temperature and heating controls stay local.
 
 **How fresh is the reading?** The time shows the last bridge check. Press **⌘R** to check again. The sensor may still report the same measurement.
 
-**Daily graphs** and **Resume schedule** always use Cloud. Graphs refresh about once an hour while visible.
+**Daily graphs** and **Resume schedule** always use Cloud. Graphs refresh about once an hour while visible. Humidity reuses those readings for up to 75 minutes or until midnight, whichever comes first. It makes no extra requests, including when the window is closed.
 
 **Background checks** run only with alerts enabled. Alerts can miss brief changes between checks. They pause when your Mac sleeps or you quit HemaTado.
 

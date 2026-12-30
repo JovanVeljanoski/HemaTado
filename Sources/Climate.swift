@@ -86,6 +86,38 @@ struct Room {
     var members = [Int]()
     var sensorDetails: String?
     var minT = 5.0, maxT = 25.0
+    // Keep rh as received so a correction never looks like a change at the bridge.
+    private(set) var humidityReport: HumiditySample?
+    private(set) var humidityChanged = Date.distantPast
+    private(set) var repeatedHumidity = false
+
+    mutating func compareHumidity(with previous: Room?, at now: Date) {
+        guard let previous, online, previous.online, aid != nil, aid == previous.aid,
+            id == previous.id, serials == previous.serials
+        else { return }
+        repeatedHumidity = rh == previous.rh
+        humidityChanged = repeatedHumidity ? previous.humidityChanged : now
+        if repeatedHumidity || rh == nil { humidityReport = previous.humidityReport }
+    }
+
+    mutating func recordHumidity(from day: Day, roomID: Int, at now: Date) {
+        guard id == roomID, online, aid != nil, let sample = day.latestHumidity(at: now),
+            sample.time > (humidityReport?.time ?? .distantPast)
+        else { return }
+        humidityReport = sample
+    }
+
+    func humidityCorrection(at now: Date) -> HumiditySample? {
+        guard online, aid != nil, let sample = humidityReport, sample.isFresh(at: now) else { return nil }
+        if let rh {
+            guard repeatedHumidity, sample.time > humidityChanged, abs(sample.value - rh) >= 1 else {
+                return nil
+            }
+        }
+        return sample
+    }
+    var currentHumidity: Double? { humidityCorrection(at: Date())?.value ?? rh }
+
     static func decode(_ zones: [JSON], _ snapshot: JSON) -> [Room] {
         zones.compactMap { z in
             guard let id = z["id"] as? Int, z["type"] as? String == "HEATING" else { return nil }
@@ -122,7 +154,8 @@ struct RoomAlerts {
         var events = [(Room, Int64)]()
         for room in rooms where flags != 0 {
             let previous = (active[room.id] ?? 0) & retained
-            let values = room.online && !stale ? [tenth(room.air), tenth(room.rh)] : [-9999, -9999]
+            let values =
+                room.online && !stale ? [tenth(room.air), tenth(room.currentHumidity)] : [-9999, -9999]
             let state = ht_alarms(values, values.count, bounds, bounds.count, flags, previous)
             if state != 0 { next[room.id] = state }
             let fresh = state & ~previous
@@ -130,6 +163,15 @@ struct RoomAlerts {
         }
         active = next
         return events
+    }
+}
+
+struct HumiditySample {
+    let time: Date
+    let value: Double
+    func isFresh(at now: Date) -> Bool {
+        // One hourly chart refresh plus its 15-minute cache window.
+        (0..<4500).contains(now.timeIntervalSince(time)) && calendar.isDate(time, inSameDayAs: now)
     }
 }
 
@@ -148,6 +190,19 @@ struct Day {
     var duration: Double
     var air = [Double](), rh = [Double](), heat = [(Double, Double, Double)](),
         targets = [(Double, Double, Double)]()
+    func latestHumidity(at now: Date) -> HumiditySample? {
+        guard start == calendar.startOfDay(for: now) else { return nil }
+        let elapsed = now.timeIntervalSince(start)
+        var latest: HumiditySample?
+        for i in stride(from: 0, to: rh.count - 1, by: 2) {
+            let offset = rh[i]
+            let value = rh[i + 1]
+            guard offset >= 0, offset <= elapsed, (0...100).contains(value) else { continue }
+            let time = start.addingTimeInterval(offset)
+            if time > (latest?.time ?? .distantPast) { latest = HumiditySample(time: time, value: value) }
+        }
+        return latest
+    }
     init(_ date: Date, _ report: JSON = [:]) {
         let interval = calendar.dateInterval(of: .day, for: date)!
         start = interval.start

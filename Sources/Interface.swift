@@ -49,6 +49,7 @@ class Surface: NSView {
     }
 }
 final class Dashboard: Surface {
+    var humiditySource = "" { didSet { if humiditySource != oldValue { needsDisplay = true } } }
     var standby = false { didSet { if standby != oldValue { needsDisplay = true } } }
     var lit = false { didSet { if lit != oldValue { needsDisplay = true } } }
     var welcome = false { didSet { needsDisplay = true } }
@@ -80,6 +81,7 @@ final class Dashboard: Surface {
         if lit { paint(boxAt(175, 88, 17, 17), color(0xd1f3de), 8.5) }
         paint(boxAt(179, 92, 9, 9), lit ? color(0x16a263) : color(0xc5c8c8), 4.5)
         text("Humidity", 316, 88, font(14, .medium), muted)
+        if !humiditySource.isEmpty { text(humiditySource, 473, 90, font(11, .medium), sea, 1) }
         paint(boxAt(283, 95, 1, 84), rule)
         paint(boxAt(26, 209, 448, 80), .white, 18)
         NSBezierPath(roundedRect: boxAt(26, 209, 448, 80), xRadius: 18, yRadius: 18).stroke(with: rule)

@@ -132,7 +132,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         resume.layer?.borderWidth = 1
         hint = view.label("", boxAt(27, 300, 279, 22), font(12, .medium), muted)
         view.label("Daily climate", boxAt(27, 350, 174, 28), font(17, .semibold)).toolTip =
-            "History comes from the tado° cloud report. Local readings above come directly from your bridge."
+            "History comes from the tado° cloud report. A recent report can also update local humidity."
         back = view.button(
             "Previous day", "chevron.left", boxAt(271, 342, 34, 34), self, #selector(navigate(_:)))
         next = view.button("Next day", "chevron.right", boxAt(443, 342, 34, 34), self, #selector(navigate(_:)))
@@ -249,6 +249,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                 precondition(
                     self.wet.toolTip?.contains("Wall thermostat") == true
                         && self.current.toolTip == self.wet.toolTip)
+                let stamp = Date()
+                var report = Day(stamp)
+                report.rh = [stamp.timeIntervalSince(report.start), 53.1]
+                self.rooms[0].recordHumidity(from: report, roomID: local[0].id, at: stamp)
+                self.displayRooms(local)
+                precondition(self.wet.stringValue == "53%" && self.view.humiditySource.hasPrefix("Cloud"))
+                precondition(
+                    self.current.stringValue == "21.4°" && self.wet.toolTip?.contains("report") == true)
+                local[0].rh = 51
+                self.displayRooms(local)
+                precondition(self.wet.stringValue == "51%" && self.view.humiditySource.isEmpty)
+                print("Corrected humidity label, temperature and local recovery passed")
                 self.rooms[0].aid = nil
                 self.rooms[0].sensorDetails = nil
                 self.show()
@@ -357,7 +369,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         let menu = NSMenu()
         for (i, r) in rooms.enumerated() {
             let item = menu.addItem(
-                withTitle: r.name + "     " + temp(r.air) + "   " + humidity(r.rh),
+                withTitle: r.name + "     " + temp(r.air) + "   " + humidity(r.currentHumidity),
                 action: #selector(choose(_:)), keyEquivalent: "")
             item.target = self
             item.tag = i
@@ -417,11 +429,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         refreshButton.isEnabled = !busy && !writing && pending == nil
         roomButton.title = (r?.name ?? "Rooms") + (rooms.count > 1 ? "  ⌄" : "")
         current.stringValue = temp(r?.air)
-        wet.stringValue = humidity(r?.rh)
+        let correction = r?.humidityCorrection(at: Date())
+        wet.stringValue = humidity(correction?.value ?? r?.rh)
+        let reportTime = correction.map { formatted($0.time, "HH:mm") }
+        view.humiditySource = reportTime.map { "Cloud · " + $0 } ?? ""
         let details = r?.sensorDetails.map {
             $0 + "\nLast bridge check " + formatted(lastCheck, "HH:mm:ss") + ". Sensor sample time unavailable."
         }
-        wet.toolTip = details
+        if let reportTime {
+            wet.toolTip =
+                "Humidity from today’s tado° report at " + reportTime
+                + ".\nBridge readings below.\n" + (details ?? "")
+        } else {
+            wet.toolTip = details
+        }
         current.toolTip = details
         view.standby = !isOn && r != nil
         target.stringValue = temp(pending ?? r?.target ?? r.map(nextTarget))
@@ -625,10 +646,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
         if result.first?.aid != nil { cancelRetries() }
         let chosen = room?.id ?? prefs.integer(forKey: "selected")
         index = result.firstIndex(where: { $0.id == chosen }) ?? 0
-        rooms = result
+        lastCheck = Date()
+        rooms = result.map { reading in
+            var next = reading
+            next.compareHumidity(with: rooms.first { $0.id == reading.id }, at: lastCheck)
+            return next
+        }
         stale = false
         busy = false
-        lastCheck = Date()
         lastAttempt = lastCheck
         alerts()
         show()
@@ -898,7 +923,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
                             self.chart.day = d
                             self.lastReport = Date()
                             if d.needsLogin { self.cloudNeedsLogin = true }
-                            self.updateDateLabel()
+                            if self.room?.id == r.id, self.room?.aid != nil, !self.stale,
+                                calendar.isDateInToday(d.start)
+                            {
+                                self.rooms[self.index].recordHumidity(
+                                    from: d, roomID: r.id, at: self.lastReport)
+                                self.alerts()
+                                self.show()
+                            } else {
+                                self.updateDateLabel()
+                            }
                         }
                     }
                 } catch {
@@ -1238,7 +1272,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, UNUserNotifi
             content.body = (0...3).filter { fresh & (1 << $0) != 0 }.map { i in
                 let v = Double(bounds[i]) / 10
                 return settings.labels[i] + " " + (i < 2 ? temp(v) + "C" : humidity(v)) + " · "
-                    + (i < 2 ? temp(r.air) : humidity(r.rh))
+                    + (i < 2 ? temp(r.air) : humidity(r.currentHumidity))
             }.joined(separator: "\n")
             content.sound = .default
             UNUserNotificationCenter.current().add(
